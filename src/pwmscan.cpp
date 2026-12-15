@@ -560,20 +560,21 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         if (cudaMode) {
 #ifdef HAVE_CUDA
-                cudaGetDeviceCount(&numDevices);
+                cudaError_t status = cudaGetDeviceCount(&numDevices);
+                if (status != cudaSuccess)
+                        throw runtime_error("CUDA error: cannot query devices: " +
+                                            string(cudaGetErrorString(status)));
 
-                if (numDevices == 0) {
-                        cerr << "CUDA error: no devices found. Aborting..." << endl;
-                return;
-                }
+                if (numDevices == 0)
+                        throw runtime_error("CUDA error: no devices found.");
 
                 cout << "Using " << numDevices << " GPU devices" << endl;
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;
 #else
-                cerr << "ERROR: CUDA support not enabled\n";
-                cerr << "Please recompile with CUDA support enabled" << endl;
+                throw runtime_error("CUDA support not enabled. "
+                                    "Please recompile with CUDA support enabled.");
 #endif
         } else {
                 cout << "Using " << numThreads << " thread(s)" << endl;
@@ -581,9 +582,13 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         // C) scan the sequences
         ofstream ofsCutoff("PWMthresholds.txt");
+        if (!ofsCutoff)
+                throw runtime_error("Cannot open output file: PWMthresholds.txt");
 
-        // start the output thread
+        // open the occurrences output file
         os.open(outputFilename.c_str());
+        if (!os)
+                throw runtime_error("Cannot open output file: " + outputFilename);
 
         size_t speciesID = 0;
         for (auto species : speciesContainer) {
@@ -617,12 +622,12 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
                 // write the thresholds to disk
                 for (auto& motif : motifContainer) {
-                        if (motif.size() > 15)
-                                continue;
                         ofsCutoff << species.getName() << "\t" << motif.getName() << "\t"
                                   << motif.getMinScore() << "\t" << motif.getThreshold()
                                   << "\t" << motif.getMaxScore() << endl;
                 }
+                if (!ofsCutoff)
+                        throw runtime_error("Cannot write output file: PWMthresholds.txt");
 
                 vector<string> filenames = species.getSequenceFilenames();
                 FastaBatch seqBatch(filenames, species.getTotalSeqLength());
@@ -637,12 +642,20 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 } else {
                         scanPWMBLAS(speciesID++, seqBatch);
                 }
+
+                // All scan and output workers have joined before checking the stream.
+                if (!os)
+                        throw runtime_error("Cannot write output file: " + outputFilename);
         }
 
-        // close the output file
+        // Closing flushes buffered data and can also fail.
         os.close();
+        if (!os)
+                throw runtime_error("Cannot finish writing output file: " + outputFilename);
 
         ofsCutoff.close();
+        if (!ofsCutoff)
+                throw runtime_error("Cannot finish writing output file: PWMthresholds.txt");
 
         cout << "\nWrote " << totMatches << " matches to " << outputFilename << ".\n";
 }

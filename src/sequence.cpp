@@ -147,6 +147,10 @@ bool FastaBatch::getNextLine(std::string& line, SeqPos& seqPos)
                         if (!moveToNextFile())
                                 return false;
 
+                // getline removes '\n' but leaves '\r' in CRLF input.
+                if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+
                 // skip empty lines
                 if (line.empty())
                         continue;
@@ -309,13 +313,13 @@ bool SeqMatrix::getNextSeqMatrix(FastaBatch& bf)
                 for (size_t j = 0; j < K; j++) {
                         if ((i*K+j) >= block.size())
                                 return true;
-                        if (block[i*K+j] == 'A')
+                        if (block[i*K+j] == 'A' || block[i*K+j] == 'a')
                                 S(i, 4*j+0) = 1;
-                        if (block[i*K+j] == 'C')
+                        if (block[i*K+j] == 'C' || block[i*K+j] == 'c')
                                 S(i, 4*j+1) = 1;
-                        if (block[i*K+j] == 'G')
+                        if (block[i*K+j] == 'G' || block[i*K+j] == 'g')
                                 S(i, 4*j+2) = 1;
-                        if (block[i*K+j] == 'T')
+                        if (block[i*K+j] == 'T' || block[i*K+j] == 't')
                                 S(i, 4*j+3) = 1;
                         numOccRow = i + 1;
                 }
@@ -324,13 +328,13 @@ bool SeqMatrix::getNextSeqMatrix(FastaBatch& bf)
                 for (size_t j = K; j < (K + overlap); j++) {
                         if ((i*K+j) >= block.size())
                                 break;
-                        if (block[i*K+j] == 'A')
+                        if (block[i*K+j] == 'A' || block[i*K+j] == 'a')
                                 S(i, 4*j+0) = 1;
-                        if (block[i*K+j] == 'C')
+                        if (block[i*K+j] == 'C' || block[i*K+j] == 'c')
                                 S(i, 4*j+1) = 1;
-                        if (block[i*K+j] == 'G')
+                        if (block[i*K+j] == 'G' || block[i*K+j] == 'g')
                                 S(i, 4*j+2) = 1;
-                        if (block[i*K+j] == 'T')
+                        if (block[i*K+j] == 'T' || block[i*K+j] == 't')
                                 S(i, 4*j+3) = 1;
                         numOccRow = i + 1;
                 }

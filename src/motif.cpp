@@ -24,6 +24,7 @@
 #include <iostream>
 #include <algorithm>
 #include <numeric>
+#include <limits>
 
 #include "motif.h"
 
@@ -46,6 +47,11 @@ float ScoreHistogram::getAverage() const
 
 float ScoreHistogram::getScoreCutoff(float pvalue) const
 {
+        // A constant score has upper-tail probability 1. Smaller p-values
+        // cannot accept any observations, so use an explicit no-match cutoff.
+        if (minScore == maxScore)
+                return (pvalue < 1.0f) ? numeric_limits<float>::infinity() : minScore;
+
         // count the total number of observations in the histogram
         double totObs = 0.0;
         for (size_t i = 0; i < numBins; i++)
@@ -154,6 +160,14 @@ void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& ba
         // compute linear transformation of PWM scores and round to nearest int
         float minS = getMinScore();
         float maxS = getMaxScore();
+
+        // A constant-score motif puts all probability at a single score.
+        if (minS == maxS) {
+                spectrum.clear();
+                spectrum[minS] = 1.0f;
+                return;
+        }
+
         float range = maxS - minS;
 
         float a = (float)numBins / range;

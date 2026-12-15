@@ -169,8 +169,9 @@ void Histogram::generateTheoreticalHist(const Species& species,
                 array<float, 4> background = species.getNuclProbabilities(settings.pseudocount);
                 m.computeTheoreticalSpectrum(numBins, background, spectrum);
 
+                // Different spectrum scores can map to the same histogram bin.
                 for (const auto& it : spectrum)
-                        histContainer[i].setNumObservations(it.first, maxLength * it.second);
+                        histContainer[i].addObservation(it.first, maxLength * it.second);
         }
 }
 
