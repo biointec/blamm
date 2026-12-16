@@ -17,6 +17,7 @@ We do *not* recommend the use of BLAS libraries as provided by many Linux distri
 
 * CMake version 2.80 or higher
 * A C++ compiler with C++11 support (e.g. gcc version 4.8.1 or higher)
+* A Fortran compiler (e.g. gfortran), used by CMake to detect BLAS symbol naming
 * BLAS library
 * Optionally for the GPU version: nVidia CUDA SDK (we tested version 8.0)
 
@@ -174,8 +175,6 @@ group1    MA0282.1        -37.9454        10.9633 13.5375
 ```
 
 The first column refers to the group identifier (i.e., the background model). The second column contains the motif identifier. The third, fourth and firth column respectively contain the minimum, threshold and maximum PWM score.
-
-A motif with a constant PWM score has an upper-tail probability of 1 for every valid sequence window. With a p-value threshold below 1, it therefore produces no matches and its score threshold is reported as `inf`. A p-value threshold of 1 accepts all valid windows for that motif.
 
 In case the histograms were written to a different directory, the `-H <path>` or `--histdir <path>` option should again be used to point to their correct location. Note that the histograms are only needed in case a p-value threshold is specified.
 

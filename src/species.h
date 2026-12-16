@@ -21,6 +21,7 @@
 #ifndef SPECIES_H
 #define SPECIES_H
 
+#include <array>
 #include <string>
 #include <set>
 #include <vector>

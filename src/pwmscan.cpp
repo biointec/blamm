@@ -27,6 +27,8 @@
 #include <future>
 #include <cstring>
 #include <functional>
+#include <cmath>
+#include <limits>
 
 #include "pwmscan.h"
 #include "sequence.h"
@@ -101,6 +103,15 @@ void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
         os << oss.str();
 }
 
+float PWMScan::getMatrixThreshold(const Motif& motif) const
+{
+        if (maxScoreOnly)
+                return 0.0f;
+        if (allScores)
+                return -numeric_limits<float>::infinity();
+        return motif.getThreshold();
+}
+
 void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
                                  size_t speciesID, SeqMatrix& sm,
                                  vector<MotifOccurrence>& motifOcc)
@@ -110,12 +121,12 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
                 // get the motif information
                 size_t motifIdx = motifContainer.getMotifIDAtCol(j);
                 const Motif& m = motifContainer[motifIdx];
-                const float threshold = m.getThreshold();
+                const float threshold = getMatrixThreshold(m);
 
                 for (size_t i = 0; i < sm.getNumOccRow(); i++) {
 
                         float thisScore = R(i,j);
-                        if (thisScore < threshold)
+                        if (!(thisScore >= threshold))
                                 continue;
 
                         // at this point an occurrence is found
@@ -124,6 +135,9 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
 
                         if (m.size() > remSeqLen)
                                 continue;
+
+                        if (maxScoreOnly)
+                                thisScore = m.getThreshold();
 
                         char strand = m.isRevCompl() ? '-' : '+';
                         motifOcc.push_back(MotifOccurrence(motifIdx, speciesID, seqPos.getSeqIndex(),
@@ -155,6 +169,9 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         if (m.size() > remSeqLen)
                                 continue;
 
+                        if (maxScoreOnly)
+                                thisScore = m.getThreshold();
+
                         char strand = m.isRevCompl() ? '-' : '+';
                         motifOcc.push_back(MotifOccurrence(motifIdx, speciesID, seqPos.getSeqIndex(),
                                                            seqPos.getSeqPos(), strand, thisScore));
@@ -177,15 +194,23 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                 for (size_t i = 0; i < min<size_t>(block.size(), payload); i++) {
                         for (size_t j = 0; j < motifContainer.size(); j++) {
                                 const Motif& m = motifContainer[j];
-                                float thisScore = m.getScore(block.substr(i, m.size()));
-                                if (thisScore < m.getThreshold())
-                                        continue;
-
                                 SeqPos seqPos = block.getSeqPos(i);
                                 size_t remSeqLen = block.getRemainingSeqLen(i);
 
                                 if (m.size() > remSeqLen)
                                         continue;
+
+                                string pattern = block.substr(i, m.size());
+                                float thisScore;
+                                if (maxScoreOnly) {
+                                        if (!m.hasMaximumScore(pattern))
+                                                continue;
+                                        thisScore = m.getThreshold();
+                                } else {
+                                        thisScore = m.getScore(pattern);
+                                        if (!allScores && !(thisScore >= m.getThreshold()))
+                                                continue;
+                                }
 
                                 char strand = m.isRevCompl() ? '-' : '+';
                                 occurrences.push_back(MotifOccurrence(j, speciesID, seqPos.getSeqIndex(),
@@ -333,7 +358,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
         for (size_t i = 0; i < R.nCols(); i++) {
                 size_t motifID = motifContainer.getMotifIDAtCol(i);
                 const Motif& m = motifContainer[motifID];
-                threshold[i] = m.getThreshold();
+                threshold[i] = getMatrixThreshold(m);
         }
 
         if (cudaMalloc((void **)&d_threshold, R.nCols() * sizeof(float)) != cudaSuccess)
@@ -457,6 +482,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         totMatches(0), outputFilename("occurrences.txt"),
         absThSpecified(false), absThreshold(0.0), relThSpecified(false),
         relThreshold(0.95), pvalueSpecified(false), pvalue(0.0001),
+        maxScoreOnly(false), allScores(false),
         numThreads(thread::hardware_concurrency()), revCompl(false)
 {
         // check for sufficient arguments
@@ -485,13 +511,13 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 } else if (((arg == "-rt") || (arg == "--relthreshold")) && (i+1 < argc-2)) {
                         relThSpecified = true;
                         relThreshold = atof(argv[i+1]);
-                        if ((relThreshold < 0.0) || (relThreshold > 1.0))
+                        if (!isfinite(relThreshold) || (relThreshold < 0.0) || (relThreshold > 1.0))
                                 throw runtime_error("The relative threshold should be in range [0..1].");
                         i++;
                 } else if (((arg == "-pt") || (arg == "--pthreshold")) && (i+1 < argc-2)) {
                         pvalueSpecified = true;
                         pvalue = atof(argv[i+1]);
-                        if ((pvalue < 0.0) || (pvalue > 1.0))
+                        if (!isfinite(pvalue) || (pvalue < 0.0) || (pvalue > 1.0))
                                 throw runtime_error("The p-value should be in range [0..1].");
                         i++;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
@@ -524,6 +550,10 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 throw runtime_error("Specify either the absolute or p-value threshold, not both.");
         if (relThSpecified && pvalueSpecified)
                 throw runtime_error("Specify either the relative or p-value threshold, not both.");
+
+        maxScoreOnly = relThSpecified && relThreshold == 1.0f;
+        allScores = (relThSpecified && relThreshold == 0.0f) ||
+                    (pvalueSpecified && pvalue == 1.0f);
 
         cout << "Welcome to blamm -- PWM scan module" << endl;
 
@@ -584,6 +614,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         ofstream ofsCutoff("PWMthresholds.txt");
         if (!ofsCutoff)
                 throw runtime_error("Cannot open output file: PWMthresholds.txt");
+        ofsCutoff.precision(numeric_limits<float>::max_digits10);
 
         // open the occurrences output file
         os.open(outputFilename.c_str());
@@ -596,7 +627,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 species.writeNuclProbabilities(settings.pseudocount);
 
                 // compute PWMs and generate the pattern matrix
-                motifContainer.generateMatrix(species.getNuclCounts(), settings.pseudocount);
+                motifContainer.generateMatrix(species.getNuclCounts(), settings.pseudocount,
+                                               maxScoreOnly);
 
                 //motifContainer.writePossumFile("jaspar.possum");
 
@@ -609,14 +641,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         for (auto& motif : motifContainer) {
                                 float maxScore = motif.getMaxScore();
                                 float minScore = motif.getMinScore();
-                                float threshold = relThreshold * (maxScore - minScore) + minScore;
+                                float threshold = maxScoreOnly ? maxScore :
+                                        (allScores ? minScore :
+                                         relThreshold * (maxScore - minScore) + minScore);
                                 motif.setThreshold(threshold);
                         }
                 } else if (pvalueSpecified) {
                         for (auto& motif : motifContainer) {
                                 ScoreHistogram hist;
                                 hist.loadHistogram(histdir, "hist_" + species.getName() + "_" +  motif.getBaseName());
-                                motif.setThreshold(hist.getScoreCutoff(pvalue));
+                                motif.setThreshold(allScores ? motif.getMinScore() :
+                                                   hist.getScoreCutoff(pvalue));
                         }
                 }
 

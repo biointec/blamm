@@ -47,21 +47,33 @@ float ScoreHistogram::getAverage() const
 
 float ScoreHistogram::getScoreCutoff(float pvalue) const
 {
+        // Handle endpoints before dividing by bin counts. A zero p-value
+        // accepts nothing, even when the highest bin contains observations.
+        if (pvalue == 0.0f)
+                return numeric_limits<float>::infinity();
+        if (pvalue == 1.0f)
+                return minScore;
+
         // A constant score has upper-tail probability 1. Smaller p-values
         // cannot accept any observations, so use an explicit no-match cutoff.
         if (minScore == maxScore)
-                return (pvalue < 1.0f) ? numeric_limits<float>::infinity() : minScore;
+                return numeric_limits<float>::infinity();
 
         // count the total number of observations in the histogram
         double totObs = 0.0;
         for (size_t i = 0; i < numBins; i++)
                 totObs += counts[i];
 
+        if (totObs == 0.0)
+                throw runtime_error("Cannot compute a p-value threshold: histogram has no observations.");
+
         // compute the fraction of best observations
         double bestObs = pvalue * totObs;
 
         double curr = bestObs;
         for (ssize_t i = numBins-1; i >= 0; i--) {
+                if (counts[i] == 0)
+                        continue;
                 if (counts[i] < curr)
                         curr -= counts[i];
                 else {
@@ -83,6 +95,7 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
         if (!ofs)
                 throw runtime_error("Error: cannot write to file " + filename);
 
+        ofs.precision(numeric_limits<float>::max_digits10);
         ofs << numBins << "\t" << minScore << "\t" << maxScore << "\n";
         for (size_t i = 0; i < numBins; i++)
                 ofs << (0.5 + i) * width + minScore << "\t" << counts[i] << "\n";
@@ -250,6 +263,19 @@ float Motif::getScore(const std::string& pattern) const
         }
 
         return score;
+}
+
+bool Motif::hasMaximumScore(const std::string& pattern) const
+{
+        if (pattern.size() < size())
+                return false;
+
+        for (size_t i = 0; i < size(); i++) {
+                size_t j = char2idx(pattern[i]);
+                if (j >= 4 || PWM[i][j] != *max_element(PWM[i].begin(), PWM[i].end()))
+                        return false;
+        }
+        return true;
 }
 
 float Motif::getMaxScore() const
@@ -554,7 +580,7 @@ void MotifContainer::generateMatrixTiles(size_t tileMinZeroArea)
 }
 
 void MotifContainer::generateMatrix(const std::array<size_t, 4>& bgCounts,
-                                    float pseudoCount)
+                                    float pseudoCount, bool maxScoreOnly)
 {
         // compute the PWM for each motif
         for (auto& motif : motifs)
@@ -570,9 +596,16 @@ void MotifContainer::generateMatrix(const std::array<size_t, 4>& bgCounts,
         for (size_t i = 0; i < motifs.size(); i++) {
                 // fill in the forward motif
                 const Motif& fwd = motifs[i];
-                for (size_t j = 0; j < fwd.size(); j++)
-                        for (size_t o = 0; o < 4; o++)
-                                P(4*j+o, i) = fwd[j][o];
+                for (size_t j = 0; j < fwd.size(); j++) {
+                        float maxWeight = *max_element(fwd[j].begin(), fwd[j].end());
+                        for (size_t o = 0; o < 4; o++) {
+                                // At relative threshold 1, use an exact mismatch
+                                // count instead of summing rounded PWM weights.
+                                // Keep the original PWM for reporting scores.
+                                P(4*j+o, i) = maxScoreOnly ?
+                                        (fwd[j][o] == maxWeight ? 0.0f : -1.0f) : fwd[j][o];
+                        }
+                }
                 col2MotifID.push_back(i);
         }
 }

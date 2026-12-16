@@ -123,7 +123,7 @@ public:
         /**
          * Compute the score cutoff corresponding to a certain pvalue
          * @param pvalue p-value
-         * @return The score cutoff (infinity for constant scores with pvalue < 1)
+         * @return The score cutoff (infinity for pvalue 0 or constant scores with pvalue < 1)
          */
         float getScoreCutoff(float pvalue) const;
 
@@ -311,6 +311,12 @@ public:
         float getScore(const std::string& pattern) const;
 
         /**
+         * Test whether every base attains its position's maximum PWM weight.
+         * This also accepts ties, without a floating-point sum comparison.
+         */
+        bool hasMaximumScore(const std::string& pattern) const;
+
+        /**
          * Set the motif score threshold
          * @param threshold_ Motif score threshold
          */
@@ -454,9 +460,10 @@ public:
          * Fill in the elements of matrix P
          * @param bgCounts Background nucleotide counts (ACTG)
          * @param pseudoCount Pseudo counts for both the motif PFM and bgCounts
+         * @param maxScoreOnly Encode maximal weights as 0 and other weights as -1
          */
         void generateMatrix(const std::array<size_t, 4>& bgCounts,
-                            float pseudoCount);
+                            float pseudoCount, bool maxScoreOnly = false);
 
         /**
          * Partition matrix P into tiles if needed

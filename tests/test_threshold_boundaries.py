@@ -1,0 +1,160 @@
+"""Run: python3 tests/test_threshold_boundaries.py /path/to/blamm [--cuda]."""
+
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
+MODES = [(), ("-s",)]
+if "--cuda" in sys.argv:
+    sys.argv.remove("--cuda")
+    MODES.append(("-c",))
+
+
+class ThresholdBoundariesTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = pathlib.Path(self.temp.name)
+        (self.directory / "settings.cnf").write_text(
+            "MATRIX_S_W 17\nMATRIX_S_H 7\nMATRIX_P_TILE_MIN_ZERO_AREA 32\n"
+        )
+        (self.directory / "sequences.mf").write_text("group sequences.fa\n")
+
+    def run_blamm(self, *args, success=True):
+        result = subprocess.run(
+            [str(BINARY), *args], cwd=self.directory,
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0 if success else 1,
+                         result.stdout + result.stderr)
+        return result
+
+    def sequences(self, sequence):
+        (self.directory / "sequences.fa").write_text(">seq\n" + sequence + "\n")
+        self.run_blamm("dict", "sequences.mf")
+
+    def motifs(self, matrices):
+        text = ""
+        for name, matrix in matrices.items():
+            text += ">" + name + "\n"
+            for i, base in enumerate("ACGT"):
+                text += base + " [ " + " ".join(str(row[i]) for row in matrix) + " ]\n"
+        (self.directory / "motifs.jaspar").write_text(text)
+
+    def scan(self, mode, *threshold, threads=1):
+        self.run_blamm("scan", *mode, "-rc", "-t", str(threads), *threshold,
+                       "motifs.jaspar", "sequences.mf")
+        rows = [line.split() for line in
+                (self.directory / "occurrences.txt").read_text().splitlines()]
+        keys = [(f[2], int(f[3]), int(f[4]), f[6]) for f in rows]
+        self.assertEqual(len(keys), len(set(keys)), "duplicate matches")
+        return {key: float(row[5]) for key, row in zip(keys, rows)}
+
+    def test_exact_maximum_matches_across_lengths_and_backends(self):
+        sequence = "aCgT" * 100
+        self.sequences(sequence)
+        lengths = list(range(1, 81)) + [129, 257]
+        self.motifs({"m" + str(n): [
+            [100 if k == i % 4 else 0 for k in range(4)] for i in range(n)
+        ] for n in lengths})
+        expected = {}
+        weight = math.log2((100.25 / 101) / 0.25)
+        for n in lengths:
+            for pos in range(len(sequence) - n + 1):
+                if pos % 4 == 0:
+                    expected[("m" + str(n), pos, pos + n, "+")] = n * weight
+                if (pos + n) % 4 == 0:
+                    expected[("m" + str(n), pos, pos + n, "-")] = n * weight
+        for mode in MODES:
+            for threads in (1, 3):
+                with self.subTest(mode=mode, threads=threads):
+                    actual = self.scan(mode, "-rt", "1", threads=threads)
+                    self.assertEqual(actual.keys(), expected.keys())
+                    for key, score in actual.items():
+                        self.assertAlmostEqual(score, expected[key], delta=0.002)
+
+    def test_maximum_accepts_ties_but_rejects_near_ties(self):
+        sequence = "A" * 80 + "C" * 80 + "G" * 80 + "T" * 80
+        self.sequences(sequence)
+        self.motifs({
+            "near": [[1000000, 999999, 0, 0]] * 80,
+            "tied": [[100, 100, 0, 0]] * 80,
+            "constant": [[1, 1, 1, 1]] * 80,
+        })
+        expected = set()
+        for name, allowed in (("near", "A"), ("tied", "AC"), ("constant", "ACGT")):
+            for pos in range(len(sequence) - 79):
+                window = sequence[pos:pos + 80]
+                for strand, pattern in (("+", window), ("-", window.translate(
+                        str.maketrans("ACGT", "TGCA"))[::-1])):
+                    if all(base in allowed for base in pattern):
+                        expected.add((name, pos, pos + 80, strand))
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.scan(mode, "-rt", "1").keys(), expected)
+
+    def test_pvalue_endpoints_with_empty_tail_bins_and_legacy_histograms(self):
+        self.sequences("ACGT" * 8)
+        self.motifs({"short": [[4, 3, 2, 1]], "long": [[4, 3, 2, 1]] * 16})
+        expected = {(name, pos, pos + length, strand)
+                    for name, length in (("short", 1), ("long", 16))
+                    for pos in range(33 - length) for strand in "+-"}
+        for histogram in ((), ("-e",)):
+            self.run_blamm("hist", *histogram, "-t", "1", "motifs.jaspar", "sequences.mf")
+            # Old histogram files use six significant digits. Endpoints must
+            # also work with those files, without regenerating the histogram.
+            for path in self.directory.glob("hist_*.dat"):
+                lines = path.read_text().splitlines()
+                header = lines[0].split()
+                lines[0] = header[0] + "\t" + "\t".join(
+                    format(float(value), ".6g") for value in header[1:])
+                path.write_text("\n".join(lines) + "\n")
+            for mode in MODES:
+                with self.subTest(histogram=histogram, mode=mode):
+                    self.assertEqual(self.scan(mode, "-pt", "0"), {})
+                    for line in (self.directory / "PWMthresholds.txt").read_text().splitlines():
+                        self.assertEqual(float(line.split()[3]), math.inf)
+                    self.assertEqual(self.scan(mode, "-pt", "1").keys(), expected)
+                    self.assertEqual(self.scan(mode, "-rt", "0").keys(), expected)
+
+    def test_histogram_score_bounds_round_trip(self):
+        self.sequences("ACGT" * 8)
+        self.motifs({"motif": [[4, 3, 2, 1]]})
+        self.run_blamm("hist", "-t", "1", "motifs.jaspar", "sequences.mf")
+        header = (self.directory / "hist_group_motif.dat").read_text().splitlines()[0].split()
+        self.scan((), "-at", "0")
+        fields = (self.directory / "PWMthresholds.txt").read_text().splitlines()[0].split()
+        self.assertEqual([float(x) for x in header[1:]], [float(fields[2]), float(fields[4])])
+        # The lower bound is not exactly representable with six decimal digits.
+        self.assertNotEqual(float(header[1]), float(format(float(header[1]), ".6g")))
+
+    def test_empty_histogram_is_rejected_for_interior_pvalues(self):
+        self.sequences("ACGT" * 8)
+        self.motifs({"motif": [[4, 3, 2, 1]] * 5})
+        self.run_blamm("hist", "-e", "-l", "1", "-t", "1", "motifs.jaspar", "sequences.mf")
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                result = self.run_blamm("scan", *mode, "-pt", "0.5", "-t", "1",
+                                        "motifs.jaspar", "sequences.mf", success=False)
+                self.assertIn("no observations", result.stderr)
+                self.assertNotIn("Wrote ", result.stdout)
+
+    def test_nonfinite_relative_and_pvalue_thresholds_are_rejected(self):
+        self.sequences("ACGT")
+        self.motifs({"motif": [[4, 3, 2, 1]]})
+        for flag in ("-rt", "-pt"):
+            for value in ("nan", "inf", "-inf"):
+                with self.subTest(flag=flag, value=value):
+                    result = self.run_blamm("scan", flag, value, "-t", "1",
+                                            "motifs.jaspar", "sequences.mf", success=False)
+                    self.assertIn("range [0..1]", result.stderr)
+                    self.assertFalse((self.directory / "occurrences.txt").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
