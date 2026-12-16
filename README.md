@@ -17,6 +17,7 @@ We do *not* recommend the use of BLAS libraries as provided by many Linux distri
 
 * CMake version 2.80 or higher
 * A C++ compiler with C++11 support (e.g. gcc version 4.8.1 or higher)
+* A Fortran compiler (e.g. gfortran), used by CMake to detect BLAS symbol naming
 * BLAS library
 * Optionally for the GPU version: nVidia CUDA SDK (we tested version 8.0)
 
@@ -150,9 +151,9 @@ The scan module can be run as follows:
 blamm scan -pt 0.00001 motifs.jaspar sequences.mf
 ```
 
-The motif occurrences are written to `occurrences.txt`by default. This may be changed by providing the `-o <outputfilename>` or `--output <outputfilename>` options. Motif occurrences are written in the `.gtf` file format, example:
+The motif occurrences are written to `occurrences.txt` by default. This may be changed by providing the `-o <outputfilename>` or `--output <outputfilename>` options. Motif occurrences use a custom nine-column, tab-separated format, for example:
 
-```bash
+```text
 chr1    blamm   MA0282.1        22893   22901   13.5375 -       .       .
 chr1    blamm   MA0282.1        29577   29585   12.8617 -       .       .
 chr1    blamm   MA0282.1        57287   57295   11.453  -       .       .
@@ -160,7 +161,9 @@ chr1    blamm   MA0282.1        59932   59940   13.5375 +       .       .
 ...
 ```
 
-The first column refers to sequence identifier (as specified in the input fasta file). The second column will always be blamm (the tool that generated the data). The third column is the motif identifier as specified in the motifs.jaspar input file. The fourth and fifth columns are respectively the begin and end positions motif occurrence in the sequence. The sixth column is the PWM score. Finally, the seventh column is the strand ('+' for forward; '-' for reverse). Column eight and nine are not used.
+The first column refers to the sequence identifier (as specified in the input fasta file). The second column will always be blamm (the tool that generated the data). The third column is the motif identifier as specified in the motifs.jaspar input file. The fourth and fifth columns are respectively the zero-based start position (inclusive) and end position (exclusive) of the motif occurrence. The sixth column is the PWM score. The seventh column is the strand ('+' for forward; '-' for reverse). Columns eight and nine are unused and contain `.`.
+
+Coordinates describe the half-open interval `[start, end)`, so the motif length is `end - start`. For example, a two-base motif matching the first two bases of a sequence is reported with start `0` and end `2`. For both strands, coordinates are measured from the beginning of the sequence as supplied in the FASTA file.
 
 Note that the motif occurrences appear in unsorted order and that this order can vary between runs in case more than one thread is used. One can simply the Linux `sort` commond to efficiently sort the contents of the output file.
 

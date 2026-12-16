@@ -116,6 +116,9 @@ private:
         bool pvalueSpecified;           // p-value threshold specified
         float pvalue;                   // p-value threshold
 
+        bool maxScoreOnly;               // exact maximum-weight windows (-rt 1)
+        bool allScores;                  // every valid window (-rt 0 or -pt 1)
+
         std::string histdir;            // histogram directory
 
         size_t numThreads;              // number of threads used
@@ -128,6 +131,11 @@ private:
          * Print module instructions
          */
         void printUsage() const;
+
+        /**
+         * Matrix filtering threshold; reported thresholds stay in PWM units.
+         */
+        float getMatrixThreshold(const Motif& motif) const;
 
         /**
          * Write the occurrences to disk

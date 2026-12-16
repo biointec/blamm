@@ -90,15 +90,16 @@ public:
         }
 
         /**
-         * Add a single observation to the histogram
+         * Add observations to the histogram
          * @param score Score of the observation
+         * @param count Number of observations (default: one)
          */
-        void addObservation(float score) {
-                int binIdx = int((score - minScore) / width);
+        void addObservation(float score, size_t count = 1) {
+                int binIdx = (minScore == maxScore) ? 0 : int((score - minScore) / width);
                 binIdx = std::max<int>(0, binIdx);
                 binIdx = std::min<int>(numBins-1, binIdx);
 
-                counts[binIdx]++;
+                counts[binIdx].fetch_add(count);
         }
 
         /**
@@ -107,7 +108,7 @@ public:
          * @param count Number of observations
          */
         void setNumObservations(float score, size_t count) {
-                int binIdx = int((score - minScore) / width);
+                int binIdx = (minScore == maxScore) ? 0 : int((score - minScore) / width);
                 binIdx = std::max<int>(0, binIdx);
                 binIdx = std::min<int>(numBins-1, binIdx);
 
@@ -122,7 +123,7 @@ public:
         /**
          * Compute the score cutoff corresponding to a certain pvalue
          * @param pvalue p-value
-         * @return The score cutoff
+         * @return The score cutoff (infinity for pvalue 0 or constant scores with pvalue < 1)
          */
         float getScoreCutoff(float pvalue) const;
 
@@ -310,6 +311,12 @@ public:
         float getScore(const std::string& pattern) const;
 
         /**
+         * Test whether every base attains its position's maximum PWM weight.
+         * This also accepts ties, without a floating-point sum comparison.
+         */
+        bool hasMaximumScore(const std::string& pattern) const;
+
+        /**
          * Set the motif score threshold
          * @param threshold_ Motif score threshold
          */
@@ -453,9 +460,10 @@ public:
          * Fill in the elements of matrix P
          * @param bgCounts Background nucleotide counts (ACTG)
          * @param pseudoCount Pseudo counts for both the motif PFM and bgCounts
+         * @param maxScoreOnly Encode maximal weights as 0 and other weights as -1
          */
         void generateMatrix(const std::array<size_t, 4>& bgCounts,
-                            float pseudoCount);
+                            float pseudoCount, bool maxScoreOnly = false);
 
         /**
          * Partition matrix P into tiles if needed
