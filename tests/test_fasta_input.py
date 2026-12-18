@@ -68,6 +68,7 @@ class FastaInputTest(unittest.TestCase):
         self.assertEqual(self.scan(source, "-pt", "0.3", "-H", "saved"), empirical)
         path = self.root / "saved/hist_genome_v1_two.dat"
         path.unlink()
+        (self.root / "saved/hist-rc_genome_v1_two.dat").unlink()
         mixed = self.scan(source, "-pt", "0.3", "-H", "saved")
         expected = [line for name, result in [("one", empirical), ("two", theoretical)]
                     for line in result[1].splitlines() if line.split("\t")[1] == name]

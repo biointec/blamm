@@ -551,7 +551,10 @@ string MotifContainer::histogramName(const string& group, const Motif& motif) co
         } else {
                 id = motif.getBaseName();
         }
-        return "hist_" + group + "_" + id + (useMemeBackground ? ".meme-bg" : "");
+        // An asymmetric reference background gives the two orientations
+        // different null distributions, even when their score ranges agree.
+        return (motif.isRevCompl() ? "hist-rc_" : "hist_") + group + "_" + id +
+               (useMemeBackground ? ".meme-bg" : "");
 }
 
 void MotifContainer::loadCBMotifs(const std::string& filename,

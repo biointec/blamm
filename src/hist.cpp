@@ -221,6 +221,9 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
         cout << "Loaded " << motifContainer.size() << " motifs from disk";
         cout << "\nMaximum motif size: " << motifContainer.getMaxMotifLen() << endl;
 
+        // A sample can also be strand-biased under a symmetric background.
+        motifContainer.addReverseComplements();
+
         // compute the matrix tiles (only for empirical)
         if (empirical)
                 motifContainer.generateMatrixTiles(settings.matrix_P_tile_min_zero_area);
@@ -235,8 +238,10 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 else
                         species.writeNuclProbabilities(settings.pseudocount);
 
-                // compute PWMs and generate the pattern matrix
-                motifContainer.generateMatrix(species, settings.pseudocount);
+                if (empirical)
+                        motifContainer.generateMatrix(species, settings.pseudocount);
+                else
+                        motifContainer.generateWeights(species, settings.pseudocount);
 
                 // now generate score histograms for each motif
                 vector<ScoreHistogram> histContainer;
@@ -254,6 +259,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 for (size_t i = 0; i < histContainer.size(); i++)
                         histContainer[i].writeGNUPlotFile(histdir,
                                 motifContainer.histogramName(species.getName(), motifContainer[i]),
-                                motifContainer[i].getName() + " (" + species.getName() + ")");
+                                motifContainer[i].getName() + " (" + species.getName() +
+                                (motifContainer[i].isRevCompl() ? ", -)" : ", +)"));
         }
 }

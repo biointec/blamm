@@ -125,7 +125,7 @@ blamm hist -e -l 20000000 motifs.jaspar sequences.mf
 
 `-l` sets the number of nucleotides sampled per group; its default is 10 million. `-b` sets the number of histogram bins, with a default of 250. Use `-H path/to/histograms` to write the files into an existing directory.
 
-Each histogram produces a `hist_GROUP_MOTIF.dat` data file and a `.gnu` plotting script for gnuplot.
+The `hist` command writes separate distributions for the forward strand (`hist_GROUP_MOTIF.dat`) and reverse strand (`hist-rc_GROUP_MOTIF.dat`), each with a `.gnu` plotting script. The two distributions can differ when the background is asymmetric or the sampled sequences favor one strand. A forward-only scan reads only the forward distribution.
 
 ### Scan options
 
