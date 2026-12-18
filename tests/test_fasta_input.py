@@ -181,6 +181,25 @@ class FastaInputTest(unittest.TestCase):
         self.assertNotEqual(before[1], after[1])
         self.assertEqual(after[0], self.scan("other.fa", "-rt", "0")[0])
 
+    def test_scan_outputs_cannot_overwrite_inputs_or_each_other(self):
+        (self.root / "alias").symlink_to("genome.fa")
+        os.link(self.root / "genome.fa", self.root / "hardlink")
+        thresholds = self.root / "PWMthresholds.txt"
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "motifs.jaspar", "seq.mf")
+        for output in ("genome.fa", "alias", "hardlink", "motifs.jaspar", "seq.mf",
+                       "seq.mf.dict", "hist_genome_one.dat", "./PWMthresholds.txt"):
+            source = "genome.fa" if output == "genome.fa" else "seq.mf"
+            thresholds.write_text("prior thresholds")
+            before = (self.root / output).read_bytes()
+            self.blamm("scan", "-pt", "0.1", "-o", output, "motifs.jaspar", source, success=False)
+            self.assertEqual((self.root / output).read_bytes(), before)
+            self.assertEqual(thresholds.read_text(), "prior thresholds")
+        thresholds.unlink()
+        thresholds.symlink_to("genome.fa")
+        self.blamm("scan", "motifs.jaspar", "genome.fa", success=False)
+        self.assertEqual((self.root / "genome.fa").read_bytes(), FASTA)
+
 
 if __name__ == "__main__":
     unittest.main()

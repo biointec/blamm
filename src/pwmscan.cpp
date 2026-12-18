@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <exception>
 #include <cctype>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -175,6 +176,39 @@ static string escapeGff(const string& value, bool seqID)
                 }
         }
         return result;
+}
+
+// stat follows symlinks. Device and inode also identify hard links.
+static bool sameFile(const string& first, const string& second)
+{
+        struct stat a, b;
+        return first == second ||
+               (stat(first.c_str(), &a) == 0 && stat(second.c_str(), &b) == 0 &&
+                a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+
+void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) const
+{
+        const string thresholds = "PWMthresholds.txt";
+        auto protect = [&](const string& input) {
+                if (sameFile(thresholds, input))
+                        throw runtime_error("PWMthresholds.txt would overwrite input " + input);
+                if (outputFilename != "-" && sameFile(outputFilename, input))
+                        throw runtime_error(outputFilename + " would overwrite input " + input);
+        };
+        protect(motifs);
+        protect(sequences);
+        protect(sequences + ".dict");
+        protect("settings.cnf");
+        for (const auto& species : speciesContainer) {
+                for (const auto& file : species.getSequenceFilenames())
+                        protect(file);
+                if (pvalueSpecified && !allScores && pvalue > 0)
+                        for (const auto& motif : motifContainer)
+                                protect(histdir + motifContainer.histogramName(species.getName(), motif) + ".dat");
+        }
+        if (outputFilename != "-" && sameFile(outputFilename, thresholds))
+                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
 }
 
 void PWMScan::checkOutputNames()
@@ -849,6 +883,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         // Validate identifiers before truncating either output file.
         checkOutputNames();
+        checkOutputPaths(motifFilename, argv[argc-1]);
 
         // C) scan the sequences
         ofstream ofsCutoff("PWMthresholds.txt");
@@ -856,6 +891,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 throw runtime_error("Cannot open output file: PWMthresholds.txt");
         ofsCutoff.precision(numeric_limits<float>::max_digits10);
 
+        // A previously dangling symlink may now resolve to the new threshold file.
+        if (outputFilename != "-" && sameFile(outputFilename, "PWMthresholds.txt"))
+                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
         openOutput();
         const string destination = outputFilename == "-" ? "stdout" : outputFilename;
 
