@@ -144,6 +144,13 @@ class FastaInputTest(unittest.TestCase):
                 result = self.blamm(module, "bad.jaspar", "genome.fa", success=False)
                 self.assertIn("Invalid JASPAR row", result.stderr)
 
+    def test_invalid_thread_counts(self):
+        for count in ("0", "-1", "2x", "999999999999999999999"):
+            for args in [("hist", "-e"), ("scan",)]:
+                result = self.blamm(*args, "-t", count, "motifs.jaspar", "genome.fa", success=False)
+                self.assertIn("Number of threads", result.stderr)
+        self.assertFalse(list(self.root.glob("hist_*")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,6 +42,7 @@ public:
          * Default constructor
          */
         Settings();
+        static size_t parseThreadCount(const char* value);
 
         /**
          * Print settings to screen

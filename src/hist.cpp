@@ -164,7 +164,7 @@ void Histogram::generateTheoreticalHist(const MotifContainer& motifContainer,
 
 Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::defaultLength),
         numBins(ScoreHistogram::defaultBins),
-        numThreads(thread::hardware_concurrency()), empirical(false)
+        numThreads(max(1u, thread::hardware_concurrency())), empirical(false)
 {
         // check for sufficient arguments
         if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
@@ -197,7 +197,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 } else if (arg == "--meme-background") {
                         useMemeBackground = true;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
-                        numThreads = atoi(argv[i+1]);
+                        numThreads = Settings::parseThreadCount(argv[i+1]);
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);

@@ -660,7 +660,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         absThSpecified(false), absThreshold(0.0), relThSpecified(false),
         relThreshold(0.95), pvalueSpecified(false), pvalue(0.0001),
         maxScoreOnly(false), allScores(false),
-        numThreads(thread::hardware_concurrency()), revCompl(false)
+        numThreads(max(1u, thread::hardware_concurrency())), revCompl(false)
 {
         // check for sufficient arguments
         if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
@@ -711,9 +711,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 throw runtime_error("The p-value should be in range [0..1].");
                         i++;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
-                        numThreads = atoi(argv[i+1]);
-                        if (numThreads < 1)
-                                throw runtime_error("Number of threads must be a non-zero positive number");
+                        numThreads = Settings::parseThreadCount(argv[i+1]);
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);

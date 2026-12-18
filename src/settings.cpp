@@ -24,6 +24,9 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <cerrno>
+#include <limits>
+#include <stdexcept>
 
 using namespace std;
 
@@ -71,6 +74,16 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                         cerr << "WARNING: settings.cnf contains unknown key: " << key << endl;
                 }
         }
+}
+
+size_t Settings::parseThreadCount(const char* value)
+{
+        char* end;
+        errno = 0;
+        const long count = strtol(value, &end, 10);
+        if (errno || *end || count < 1 || count > numeric_limits<int>::max())
+                throw runtime_error("Number of threads must be a positive integer.");
+        return static_cast<size_t>(count);
 }
 
 void Settings::printSettings()
