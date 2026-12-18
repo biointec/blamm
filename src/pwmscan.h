@@ -125,6 +125,7 @@ private:
         bool revCompl;                  // scan both directions (fwd/bwd)
 
         int numDevices;                 // number of CUDA devices
+        std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
         int numThreadsPerDevice;        // number of threads per device
 
         /**

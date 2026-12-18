@@ -1,79 +1,57 @@
-cmake_minimum_required(VERSION 2.8)
-project(BLAMM)
+cmake_minimum_required(VERSION 3.22)
+project(BLAMM VERSION 1.1.0 DESCRIPTION "BLAS Accelerated Motif Matching" LANGUAGES C CXX)
 
-# project version
-set(${PROJECT_NAME}_MAJOR_VERSION 1)
-set(${PROJECT_NAME}_MINOR_VERSION 0)
-set(${PROJECT_NAME}_PATCH_LEVEL 0)
+include(GNUInstallDirs)
+include(CTest)
 
-set(CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
-
-# set the default build type to release
-if(NOT CMAKE_BUILD_TYPE)
-  set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-set(CMAKE_CXX_FLAGS "-Wall -Wextra")
-set(CMAKE_CXX_FLAGS_DEBUG "-g")
-set(CMAKE_CXX_FLAGS_RELEASE "-O3")
-
-# check the Fortran / C name mangling scheme
-include(cmake/FortranScheme.cmake)
-
-# set some definitions
-add_definitions("-D${PROJECT_NAME}_MAJOR_VERSION=${${PROJECT_NAME}_MAJOR_VERSION}")
-add_definitions("-D${PROJECT_NAME}_MINOR_VERSION=${${PROJECT_NAME}_MINOR_VERSION}")
-add_definitions("-D${PROJECT_NAME}_PATCH_LEVEL=${${PROJECT_NAME}_PATCH_LEVEL}")
-
-# set the MKL definition
-if (HAVE_MKL)
-        add_definitions("-DHAVE_MKL")
-endif (HAVE_MKL)
-
-# uncomment the portion below to disable assertions
-if (CMAKE_BUILD_TYPE STREQUAL Release)
-        add_definitions(-DNDEBUG)
-else (CMAKE_BUILD_TYPE STREQUAL Release)
-        add_definitions(-DDEBUG)
-endif (CMAKE_BUILD_TYPE STREQUAL Release)
-
-include(CheckCXXCompilerFlag)
-CHECK_CXX_COMPILER_FLAG("-std=c++11" COMPILER_SUPPORTS_CXX11)
-if(COMPILER_SUPPORTS_CXX11)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
-else()
-        message(STATUS "The compiler ${CMAKE_CXX_COMPILER} has no C++11 support. Please use a more recent C++ compiler.")
-endif()
-
-find_package(BLAS REQUIRED)
 find_package(Threads REQUIRED)
+include(cmake/BLAS.cmake)
+include(cmake/CUDA.cmake)
 
-# write the config.h configuration file
-configure_file(cmake/config.h.in ${CMAKE_CURRENT_BINARY_DIR}/src/config.h)
-add_definitions(-DHAVE_CONFIG_H)
+configure_file(cmake/config.h.in generated/config.h @ONLY)
 
-include_directories("${CMAKE_CURRENT_BINARY_DIR}/src")
+add_executable(blamm
+    src/dict.cpp src/hist.cpp src/blstools.cpp src/bls.cpp src/phylotree.cpp
+    src/matrix.cpp src/pwmscan.cpp src/motif.cpp src/sequence.cpp src/ortho.cpp
+    src/species.cpp src/settings.cpp)
+target_compile_features(blamm PRIVATE cxx_std_11)
+set_target_properties(blamm PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_definitions(blamm PRIVATE
+    BLAMM_MAJOR_VERSION=${PROJECT_VERSION_MAJOR}
+    BLAMM_MINOR_VERSION=${PROJECT_VERSION_MINOR}
+    BLAMM_PATCH_LEVEL=${PROJECT_VERSION_PATCH})
+target_include_directories(blamm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(blamm PRIVATE BLAS::BLAS Threads::Threads)
+target_compile_options(blamm PRIVATE
+    "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra>"
+    "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>")
 
-find_package(CUDA)
-if (CUDA_FOUND)
-        # Do not propagate the -std=c++11 flag to nvcc
-        set(CUDA_PROPAGATE_HOST_FLAGS "OFF")
+if(BLAMM_USE_MKL_BATCH)
+    target_compile_definitions(blamm PRIVATE HAVE_MKL)
+    target_include_directories(blamm SYSTEM PRIVATE "${BLAMM_MKL_INCLUDE_DIR}")
+endif()
 
-        add_definitions(-DHAVE_CUDA)
+if(BLAMM_HAVE_CUDA)
+    target_sources(blamm PRIVATE src/kernel.cu)
+    target_compile_definitions(blamm PRIVATE HAVE_CUDA)
+    target_link_libraries(blamm PRIVATE CUDA::cudart CUDA::cublas)
+    set_target_properties(blamm PROPERTIES
+        CUDA_STANDARD 11 CUDA_STANDARD_REQUIRED YES CUDA_EXTENSIONS OFF
+        CUDA_RUNTIME_LIBRARY Shared)
+endif()
+include(cmake/FusedCUDA.cmake)
 
-        include_directories(${CUDA_INCLUDE_DIRS})
+install(TARGETS blamm RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+if(BLAMM_HAVE_FUSED_CUDA)
+    install(FILES src/cuda/CUTLASS-LICENSE.txt DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+endif()
 
-        cuda_add_executable(blamm src/dict.cpp src/hist.cpp src/blstools.cpp
-                src/bls.cpp src/phylotree.cpp src/matrix.cpp src/pwmscan.cpp
-                src/motif.cpp src/sequence.cpp  src/ortho.cpp src/species.cpp
-                src/kernel.cu src/settings.cpp)
-        target_link_libraries(blamm ${BLAS_LIBRARIES} ${CUDA_LIBRARIES}
-                ${CUDA_CUBLAS_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
-        install(TARGETS blamm RUNTIME DESTINATION bin)
-else()  # No CUDA support
-        add_executable(blamm src/dict.cpp src/hist.cpp src/blstools.cpp src/bls.cpp
-                src/phylotree.cpp src/matrix.cpp src/pwmscan.cpp src/motif.cpp
-                src/sequence.cpp  src/ortho.cpp src/species.cpp src/settings.cpp)
-        target_link_libraries(blamm ${BLAS_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT})
-        install(TARGETS blamm RUNTIME DESTINATION bin)
+if(BUILD_TESTING)
+    include(cmake/Tests.cmake)
 endif()
