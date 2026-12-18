@@ -135,6 +135,15 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
                 self.assertIn("bad.meme:", result.stderr)
                 self.assertFalse((self.root / "occurrences.gff3").exists())
 
+    def test_background_outside_float_range(self):
+        for frequency in ("1e-50", "1e-40"):
+            # The first rounds to zero, the second overflows the FP32 odds ratio.
+            source = HEADER.replace("A 0.4 C 0.3", f"A {frequency} C 0.7") + MOTIFS
+            (self.root / "tiny.meme").write_text(source)
+            for module, flags in [("scan", ("-pt", "0.001")), ("hist", ())]:
+                result = self.blamm(module, "tiny.meme", "--meme-background", *flags, success=False)
+                self.assertIn("background", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

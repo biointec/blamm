@@ -383,6 +383,9 @@ void Motif::PFM2PWM(array<float, 4> bgProb, float pseudoCount)
                         PPM[i][j] = (float(PFM[i][j]) + pseudoCount) / totCounts;
                         // and convert to PWM
                         PWM[i][j] = log2(PPM[i][j] / bgProb[j]);
+                        if (!isfinite(PWM[i][j]))
+                                throw runtime_error("Non-finite PWM weight for " + name +
+                                                    ". Check background frequencies and PSEUDOCOUNT.");
                 }
         }
 }
