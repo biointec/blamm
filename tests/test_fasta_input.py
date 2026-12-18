@@ -218,6 +218,46 @@ class FastaInputTest(unittest.TestCase):
             for path in outputs:
                 self.assertEqual(path.read_text(), "previous results")
 
+    def test_histograms_validate_background_motif_and_pseudocount(self):
+        (self.root / "other").mkdir()
+        (self.root / "other/genome.fa").write_text(">other\nGGGGGGGGGGGGGGGGGGT\n")
+        self.blamm("dict", "genome.fa")
+        strict = ("scan", "-pt", "0.1", "--require-precomputed", "motifs.jaspar", "genome.fa")
+
+        def check_stale():
+            error = self.blamm(*strict, success=False)
+            self.assertIn("Incompatible histogram", error.stderr)
+            # An empty directory forces a fresh theoretical calculation.
+            self.assertEqual(self.scan("genome.fa", "-pt", "0.1"),
+                             self.scan("genome.fa", "-pt", "0.1", "-H", "saved"))
+
+        self.blamm("hist", "motifs.jaspar", "other/genome.fa")
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        self.blamm(*strict)
+        path = self.root / "motifs.jaspar"
+        path.write_text(path.read_text().replace("4 1", "3 2"))
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        with (self.root / "settings.cnf").open("a") as settings:
+            settings.write("PSEUDOCOUNT 1\n")
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        legacy = self.root / "hist_genome_one.dat"
+        legacy.write_text(legacy.read_text().split("#")[0])
+        check_stale()
+
+    def test_empirical_histogram_requires_same_sample_even_with_equal_counts(self):
+        (self.root / "other").mkdir()
+        (self.root / "other/genome.fa").write_text(">seq\nAAAACCCCGGGGTTTT\n")
+        (self.root / "genome.fa").write_text(">seq\nACGTACGTACGTACGT\n")
+        self.blamm("dict", "genome.fa")
+        self.blamm("hist", "-e", "-t", "2", "motifs.jaspar", "other/genome.fa")
+        args = ("scan", "--require-precomputed", "-pt", "0.1", "motifs.jaspar", "genome.fa")
+        self.assertIn("Incompatible histogram", self.blamm(*args, success=False).stderr)
+        self.blamm("hist", "-e", "-t", "2", "motifs.jaspar", "genome.fa")
+        self.blamm(*args)
+
 
 if __name__ == "__main__":
     unittest.main()

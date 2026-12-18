@@ -73,6 +73,9 @@ public:
          */
         void computeNucleotideComposition();
 
+        // Identify the ordered inputs sampled by an empirical histogram.
+        std::string sourceStamp() const;
+
         /**
          * Add a sequence fasta file to this species
          * @param fastaFilename Fasta filename

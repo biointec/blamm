@@ -63,7 +63,7 @@ class FastaLineEndingsTest(unittest.TestCase):
                     "hist", "-e", "-t", "3", "-b", "8",
                     "motifs.jaspar", name + ".mf",
                 )
-                data = (self.directory / "hist_group_motif.dat").read_text()
+                data = (self.directory / "hist_group_motif.dat").read_text().split("#")[0]
                 counts = [int(line.split()[1]) for line in data.splitlines()[1:]]
                 self.assertEqual(sum(counts), 8)
                 if expected is None:

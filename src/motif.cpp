@@ -91,7 +91,8 @@ float ScoreHistogram::getScoreCutoff(float pvalue) const
 
 void ScoreHistogram::writeGNUPlotFile(const string& dir,
                                       const string& baseFilename,
-                                      const string& label) const
+                                      const string& label, const string& model,
+                                      const string& sample) const
 {
         string filename = dir + baseFilename + ".dat";
         ofstream ofs(filename.c_str());
@@ -102,7 +103,11 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
         ofs << numBins << "\t" << minScore << "\t" << maxScore << "\n";
         for (size_t i = 0; i < numBins; i++)
                 ofs << (0.5 + i) * width + minScore << "\t" << counts[i] << "\n";
+        // A trailing comment keeps the numeric header and bins readable by older tools.
+        ofs << "# BLAMM-v1 " << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
         ofs.close();
+        if (!ofs)
+                throw runtime_error("Error writing histogram: " + filename);
 
         size_t maxy = 0;
         for (size_t i = 0; i < numBins; i++)
@@ -138,14 +143,13 @@ void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& b
                 addObservation(entry.first, length * entry.second);
 }
 
-bool ScoreHistogram::loadHistogram(const std::string& dir,
-                                   const std::string& baseFilename)
+ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
+                                                         const string& model, const string& sample)
 {
-        string filename = dir + baseFilename + ".dat";
         ifstream ifs(filename.c_str());
         if (!ifs) {
                 if (errno == ENOENT)
-                        return false;
+                        return LoadResult::Missing;
                 throw runtime_error("Cannot read histogram: " + filename);
         }
 
@@ -162,7 +166,14 @@ bool ScoreHistogram::loadHistogram(const std::string& dir,
                         throw runtime_error("Invalid histogram data: " + filename);
                 counts[i] = val;
         }
-        return true;
+        string metadata;
+        getline(ifs >> ws, metadata);
+        if (ifs.bad())
+                throw runtime_error("Cannot read histogram: " + filename);
+        const string prefix = "# BLAMM-v1 " + model;
+        if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
+                return LoadResult::Incompatible;
+        return LoadResult::Loaded;
 }
 
 // ============================================================================
@@ -534,6 +545,21 @@ void MotifContainer::load(const string& filename, bool loadPermutations, bool us
                         motifs.push_back(motif);
                 }
         }
+}
+
+string MotifContainer::histogramModel(const Motif& motif, float pseudocount) const
+{
+        // Record the actual FP32 model, including positional order. Equal
+        // score bounds alone do not imply equal distributions.
+        ostringstream model;
+        model.precision(numeric_limits<float>::max_digits10);
+        model << (motif.isRevCompl() ? '-' : '+') << ' ' << pseudocount;
+        for (float probability : background)
+                model << ' ' << probability;
+        for (size_t i = 0; i < motif.size(); ++i)
+                for (float weight : motif[i])
+                        model << ' ' << weight;
+        return model.str();
 }
 
 string MotifContainer::histogramName(const string& group, const Motif& motif) const

@@ -144,15 +144,17 @@ public:
          */
         void writeGNUPlotFile(const std::string& dir,
                               const std::string& baseFilename,
-                              const std::string& label) const;
+                              const std::string& label, const std::string& model,
+                              const std::string& sample) const;
 
         /**
-         * Load a histogram from disk. Return false only for missing files.
+         * Validate the scoring model and, for empirical histograms, the sampled inputs.
          * @param dir Output directory (must end by '/')
          * @param baseFilename Base filename (.dat will be added)
          */
-        bool loadHistogram(const std::string& dir,
-                           const std::string& baseFilename);
+        enum class LoadResult { Missing, Incompatible, Loaded };
+        LoadResult loadHistogram(const std::string& filename, const std::string& model,
+                                 const std::string& sample);
 };
 
 // ============================================================================
@@ -452,6 +454,7 @@ public:
         // The current group's probabilities, set by generateMatrix.
         const std::array<float, 4>& getBackground() const { return background; }
         const std::array<double, 4>& getPreciseBackground() const { return preciseBackground; }
+        std::string histogramModel(const Motif& motif, float pseudocount) const;
         std::string histogramName(const std::string& group, const Motif& motif) const;
 
         /**

@@ -33,6 +33,22 @@ using namespace std;
 // SPECIES
 // ============================================================================
 
+string Species::sourceStamp() const
+{
+        ostringstream stamp;
+        for (const auto& file : fastaFiles) {
+                struct stat source;
+                if (stat(file.c_str(), &source) != 0)
+                        throw runtime_error("Cannot access FASTA file: " + file);
+                stamp << ':' << source.st_dev << ',' << source.st_ino << ',' << source.st_size
+                      << ',' << source.st_mtime << ',' << source.st_ctime;
+#if defined(__linux__)
+                stamp << ',' << source.st_mtim.tv_nsec << ',' << source.st_ctim.tv_nsec;
+#endif
+        }
+        return stamp.str();
+}
+
 void Species::computeNucleotideComposition()
 {
         const size_t blockSize = 65536;

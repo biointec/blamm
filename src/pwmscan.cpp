@@ -692,30 +692,29 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomputed) const
 {
         vector<float> result;
-        map<string, float> cutoffs;
+        const string sample = species.sourceStamp();
         size_t computed = 0;
         for (const auto& motif : motifContainer) {
-                const string filename = motifContainer.histogramName(species.getName(), motif);
-                auto entry = cutoffs.emplace(filename, 0.0f);
-                if (entry.second) {
-                        ScoreHistogram hist;
-                        if (hist.loadHistogram(histdir, filename)) {
-                                entry.first->second = hist.getScoreCutoff(pvalue);
-                        } else {
-                                if (requirePrecomputed)
-                                        throw runtime_error("Missing histogram: " + histdir + filename +
-                                                            ".dat. Run blamm hist first.");
-                                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(),
-                                                           ScoreHistogram::defaultBins);
-                                theoretical.addTheoretical(motif, motifContainer.getBackground());
-                                entry.first->second = theoretical.getScoreCutoff(pvalue);
-                                ++computed;
-                        }
+                const string filename = histdir + motifContainer.histogramName(species.getName(), motif) + ".dat";
+                const string model = motifContainer.histogramModel(motif, settings.pseudocount);
+                ScoreHistogram hist;
+                const auto status = hist.loadHistogram(filename, model, sample);
+                if (status == ScoreHistogram::LoadResult::Loaded) {
+                        result.push_back(hist.getScoreCutoff(pvalue));
+                        continue;
                 }
-                result.push_back(entry.first->second);
+                if (requirePrecomputed) {
+                        const string reason = status == ScoreHistogram::LoadResult::Missing ?
+                                              "Missing histogram: " : "Incompatible histogram: ";
+                        throw runtime_error(reason + filename + ". Run blamm hist first.");
+                }
+                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(), ScoreHistogram::defaultBins);
+                theoretical.addTheoretical(motif, motifContainer.getBackground());
+                result.push_back(theoretical.getScoreCutoff(pvalue));
+                ++computed;
         }
         if (computed)
-                cout << "Computed " << computed << " missing theoretical histogram(s) in memory.\n";
+                cout << "Computed " << computed << " theoretical histogram(s) in memory.\n";
         return result;
 }
 

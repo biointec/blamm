@@ -115,7 +115,9 @@ blamm dict hg38.fa.gz
 blamm hist motifs.jaspar hg38.fa.gz
 ```
 
-The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. Regenerate saved files when the underlying sequences or motifs change. Use `scan --require-precomputed` to stop if a required file is missing, for example when using empirical histograms.
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. BLAMM checks the manifest and source file timestamps before reusing a dictionary. Each new histogram ends with a comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
+
+A scan treats incompatible histograms and older files without this metadata as missing and computes theoretical replacements in memory. Use `scan --require-precomputed` to stop before writing output if required files are missing or incompatible. This is especially useful for empirical histograms. Regenerate those files with `hist -e` after upgrading or changing the input.
 
 By default, histograms are theoretical distributions computed from the background nucleotide probabilities. To estimate them from the input sequences instead:
 

@@ -243,6 +243,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 else
                         motifContainer.generateWeights(species, settings.pseudocount);
 
+                const string sample = empirical ? species.sourceStamp() : "";
                 // now generate score histograms for each motif
                 vector<ScoreHistogram> histContainer;
                 for (size_t i = 0; i < motifContainer.size(); i++) {
@@ -260,6 +261,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                         histContainer[i].writeGNUPlotFile(histdir,
                                 motifContainer.histogramName(species.getName(), motifContainer[i]),
                                 motifContainer[i].getName() + " (" + species.getName() +
-                                (motifContainer[i].isRevCompl() ? ", -)" : ", +)"));
+                                (motifContainer[i].isRevCompl() ? ", -)" : ", +)"),
+                                motifContainer.histogramModel(motifContainer[i], settings.pseudocount), sample);
         }
 }
