@@ -215,7 +215,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
         string motifFilename = string(argv[argc-2]);
 
         MotifContainer motifContainer;
-        motifContainer.load(motifFilename, false, useMemeBackground);
+        motifContainer.load(motifFilename, true, useMemeBackground);
         SpeciesContainer speciesContainer;
         speciesContainer.prepare(argv[argc-1]);
         cout << "Loaded " << motifContainer.size() << " motifs from disk";

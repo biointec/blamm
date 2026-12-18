@@ -258,6 +258,18 @@ class FastaInputTest(unittest.TestCase):
         self.blamm("hist", "-e", "-t", "2", "motifs.jaspar", "genome.fa")
         self.blamm(*args)
 
+    def test_jaspar_permutations_have_independent_histograms(self):
+        path = self.root / "motifs.jaspar"
+        original = path.read_text().split(">two")[0]
+        permuted = ">one__12\nA [ 1 4 ]\nC [ 2 3 ]\nG [ 3 2 ]\nT [ 4 1 ]\n"
+        self.blamm("dict", "genome.fa")
+        for text, options in [(permuted, ("-e",)), (original + permuted, ())]:
+            path.write_text(text)
+            self.blamm("hist", "-t", "2", *options, "motifs.jaspar", "genome.fa")
+            self.assertTrue((self.root / "hist_genome_one__12.dat").exists())
+            rows, _ = self.scan("genome.fa", "--require-precomputed", "-pt", "0.5")
+            self.assertTrue(any("Name=one__12;" in row for row in rows))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -564,18 +564,14 @@ string MotifContainer::histogramModel(const Motif& motif, float pseudocount) con
 
 string MotifContainer::histogramName(const string& group, const Motif& motif) const
 {
-        // MEME identifiers are literal, including names ending in __NN.
-        // Encode path separators in filenames while retaining the original ID in matches.
+        // A permuted matrix can have a different empirical distribution.
+        // Keep the full identifier, escaping path separators in filenames only.
         string id;
-        if (memeFormat) {
-                for (char c : motif.getName()) {
-                        if (c == '/') id += "%2F";
-                        else if (c == '\\') id += "%5C";
-                        else if (c == '%') id += "%25";
-                        else id += c;
-                }
-        } else {
-                id = motif.getBaseName();
+        for (char c : motif.getName()) {
+                if (c == '/') id += "%2F";
+                else if (c == '\\') id += "%5C";
+                else if (c == '%') id += "%25";
+                else id += c;
         }
         // An asymmetric reference background gives the two orientations
         // different null distributions, even when their score ranges agree.
