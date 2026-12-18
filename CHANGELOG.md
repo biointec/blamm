@@ -11,6 +11,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Added
 
+- Scan output to stdout with `-o -` and gzip compression with `-z` or a `.gz` filename. Both options work with GFF3 and BED6.
 - Optional per-hit p-values in GFF3 output with `blamm scan --pvalues`.
 - BED6 output with zero-based, half-open coordinates and scores scaled to 0–1000. Use `-o matches.bed` or `--format bed`.
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
@@ -20,6 +21,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Changed
 
+- Building BLAMM requires zlib 1.2.9 or newer.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.
 - Added explicit build options for CPU-only, cuBLAS, and fused CUDA configurations. The fused backend requires CUTLASS 3.9.2, CUDA 11.4 or newer, and C++17 support.

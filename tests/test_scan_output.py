@@ -1,5 +1,6 @@
 """Run with: python3 tests/test_scan_output.py /path/to/blamm (POSIX)."""
 
+import gzip
 import math
 import pathlib
 import resource
@@ -93,12 +94,62 @@ class ScanOutputTest(unittest.TestCase):
         self.assertIn("Wrote 7 matches", result.stdout)
 
     def test_pvalues_require_gff3(self):
-        path = self.directory / "hits.bed"
-        path.write_text("existing output\n")
-        for mode in [("--pvalues",), ("--pvalues", "-f", "bed")]:
+        for filename, mode in [("hits.bed", ("--pvalues",)), ("hits.bed.gz", ("--pvalues",)),
+                               ("hits.gz", ("--pvalues", "-f", "bed"))]:
+            path = self.directory / filename
+            path.write_text("existing output\n")
             result = self.scan(mode=mode, output=path.name)
             self.assert_output_failure(result, "require GFF3")
             self.assertEqual(path.read_text(), "existing output\n")
+
+    def test_stdout_and_gzip_match_plain_files(self):
+        for fmt, flags in [("gff3", ("--pvalues",)), ("bed", ("-s",))]:
+            with self.subTest(fmt=fmt):
+                name = "hits." + fmt
+                result = self.scan(name="large", mode=flags, output=name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (self.directory / name).read_bytes().splitlines()
+                self.assertEqual(len(expected), 1199 + (fmt == "gff3"))
+                for compressed in [False, True]:
+                    args = ["scan", "-t", "3", "-at", "-100", *flags, "-o", "-"]
+                    if fmt == "bed":
+                        args += ["-f", "bed"]
+                    if compressed:
+                        args += ["-z"]
+                    pipe = subprocess.run([str(BINARY), *args, "motifs.jaspar", "large.mf"],
+                                          cwd=self.directory, capture_output=True, timeout=30)
+                    self.assertEqual(pipe.returncode, 0, pipe.stderr)
+                    self.assertIn(b"Wrote 1199 matches to stdout", pipe.stderr)
+                    data = gzip.decompress(pipe.stdout) if compressed else pipe.stdout
+                    if fmt == "gff3":
+                        self.assertTrue(data.startswith(b"##gff-version 3\n"))
+                    self.assertEqual(sorted(data.splitlines()), sorted(expected))
+                self.assertFalse((self.directory / "-").exists())
+                result = self.scan(name="large", mode=flags, output=name + ".gz")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                data = gzip.decompress((self.directory / (name + ".gz")).read_bytes())
+                self.assertEqual(sorted(data.splitlines()), sorted(expected))
+
+    def test_gzip_empty_output_and_format_override(self):
+        for fmt, options, name, expected in [
+                ("bed", ("--gzip",), "occurrences.bed.gz", b""),
+                ("gff3", ("-z",), "occurrences.gff3.gz", b"##gff-version 3\n"),
+                ("gff3", ("-o", "override.BED.GZ"), "override.BED.GZ", b"##gff-version 3\n")]:
+            result = self.run_blamm("scan", "-at", "100", "-f", fmt, *options,
+                                    "motifs.jaspar", "small.mf")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = (self.directory / name).read_bytes()
+            self.assertTrue(data.startswith(b"\x1f\x8b"))
+            self.assertEqual(gzip.decompress(data), expected)
+
+    def test_gzip_write_failure(self):
+        self.assert_output_failure(self.scan(name="large", output="hits.gff3.gz", limit=128),
+                                   "hits.gff3.gz")
+
+    def test_pipe_error_keeps_stdout_empty(self):
+        result = self.scan(mode=("--invalid",), output="-")
+        self.assert_output_failure(result, "--invalid")
+        self.assertEqual(result.stdout, "")
 
     def test_bed_and_gff3_coordinates_and_scores(self):
         # On ACGTACGT the AC motif has a perfect forward match at the

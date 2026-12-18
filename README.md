@@ -6,12 +6,12 @@ See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
 
 ## Build
 
-You need CMake 3.22 or newer, a C++11 compiler, and a BLAS library with 32-bit integer interfaces. [OpenBLAS](https://www.openblas.net/) and [Intel oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) are suitable choices. GPU support also requires a CUDA toolkit and a compatible NVIDIA driver.
+You need CMake 3.22 or newer, a C++11 compiler, zlib 1.2.9 or newer, and a BLAS library with 32-bit integer interfaces. [OpenBLAS](https://www.openblas.net/) and [Intel oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) are suitable choices. GPU support also requires a CUDA toolkit and a compatible NVIDIA driver.
 
 For example, on Ubuntu or Debian:
 
 ```bash
-sudo apt install build-essential cmake libopenblas-dev
+sudo apt install build-essential cmake libopenblas-dev zlib1g-dev
 ```
 
 Build from the repository root:
@@ -164,6 +164,16 @@ GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score b
 Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
 
 `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score.
+
+### Pipes and compressed output
+
+Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr, and `PWMthresholds.txt` stays in the working directory. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
+
+```bash
+blamm scan -rc -o matches.bed.gz motifs.jaspar sequences.mf
+blamm scan -rc -f bed -o - motifs.jaspar sequences.mf | wc -l
+blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
+```
 
 ### Per-hit p-values
 
