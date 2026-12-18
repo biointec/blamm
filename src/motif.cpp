@@ -522,6 +522,9 @@ void MotifContainer::load(const string& filename, bool loadPermutations, bool us
         if (useMemeBackground && (!memeFormat || !memeBackground[0]))
                 throw runtime_error("--meme-background requires a MEME file with background letter frequencies.");
 
+        if (allMotifs.empty())
+                throw runtime_error("No motifs found in " + filename);
+
         // copy the temporary allmotifs structure to motifs
         for (const auto& motif : allMotifs) {
                 if (memeFormat || loadPermutations || !motif.isPermutation()) {

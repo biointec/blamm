@@ -129,5 +129,13 @@ class FastaInputTest(unittest.TestCase):
             self.assertNotIn("Wrote ", result.stdout)
 
 
+    def test_empty_motif_collection(self):
+        for content in ("", "  \n"):
+            (self.root / "empty.jaspar").write_text(content)
+            for module in ("scan", "hist"):
+                result = self.blamm(module, "empty.jaspar", "genome.fa", success=False)
+                self.assertIn("No motifs", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
