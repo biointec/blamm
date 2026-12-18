@@ -200,6 +200,23 @@ class FastaInputTest(unittest.TestCase):
         self.blamm("scan", "motifs.jaspar", "genome.fa", success=False)
         self.assertEqual((self.root / "genome.fa").read_bytes(), FASTA)
 
+    def test_strict_failure_in_second_group_preserves_both_outputs(self):
+        (self.root / "seq.mf").write_text("first genome.fa\nsecond genome.fa\n")
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "motifs.jaspar", "seq.mf")
+        (self.root / "hist_second_two.dat").unlink()
+        outputs = [self.root / name for name in ("occurrences.gff3", "PWMthresholds.txt")]
+        for path in outputs:
+            path.write_text("previous results")
+        for options in [(), ("-o", "-")]:
+            result = self.blamm("scan", "--require-precomputed", "-pt", "0.3", *options,
+                                "motifs.jaspar", "seq.mf", success=False)
+            self.assertIn("hist_second_two.dat", result.stderr)
+            if options:
+                self.assertEqual(result.stdout, "")
+            for path in outputs:
+                self.assertEqual(path.read_text(), "previous results")
+
 
 if __name__ == "__main__":
     unittest.main()

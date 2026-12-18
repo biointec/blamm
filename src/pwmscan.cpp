@@ -689,6 +689,36 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 }
 #endif
 
+vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomputed) const
+{
+        vector<float> result;
+        map<string, float> cutoffs;
+        size_t computed = 0;
+        for (const auto& motif : motifContainer) {
+                const string filename = motifContainer.histogramName(species.getName(), motif);
+                auto entry = cutoffs.emplace(filename, 0.0f);
+                if (entry.second) {
+                        ScoreHistogram hist;
+                        if (hist.loadHistogram(histdir, filename)) {
+                                entry.first->second = hist.getScoreCutoff(pvalue);
+                        } else {
+                                if (requirePrecomputed)
+                                        throw runtime_error("Missing histogram: " + histdir + filename +
+                                                            ".dat. Run blamm hist first.");
+                                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(),
+                                                           ScoreHistogram::defaultBins);
+                                theoretical.addTheoretical(motif, motifContainer.getBackground());
+                                entry.first->second = theoretical.getScoreCutoff(pvalue);
+                                ++computed;
+                        }
+                }
+                result.push_back(entry.first->second);
+        }
+        if (computed)
+                cout << "Computed " << computed << " missing theoretical histogram(s) in memory.\n";
+        return result;
+}
+
 PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         totMatches(0),
         absThSpecified(false), absThreshold(0.0), relThSpecified(false),
@@ -885,6 +915,15 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         checkOutputNames();
         checkOutputPaths(motifFilename, argv[argc-1]);
 
+        // Validate every group before touching either output or writing a pipe header.
+        vector<vector<float>> cutoffs;
+        if (pvalueSpecified && !allScores && pvalue > 0) {
+                for (const auto& species : speciesContainer) {
+                        motifContainer.generateWeights(species, settings.pseudocount);
+                        cutoffs.push_back(pvalueCutoffs(species, requirePrecomputed));
+                }
+        }
+
         // C) scan the sequences
         ofstream ofsCutoff("PWMthresholds.txt");
         if (!ofsCutoff)
@@ -925,38 +964,16 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 motif.setThreshold(threshold);
                         }
                 } else if (pvalueSpecified) {
-                        // hist computes one distribution per forward motif.
-                        // Reuse it for the reverse complement and permutations.
-                        const auto& background = motifContainer.getBackground();
-                        map<string, float> cutoffs;
-                        size_t computed = 0;
+                        size_t i = 0;
                         for (auto& motif : motifContainer) {
-                                if (allScores || pvalue == 0.0f) {
-                                        motif.setThreshold(allScores ? motif.getMinScore() :
-                                                           numeric_limits<float>::infinity());
-                                        continue;
-                                }
-                                const string filename = motifContainer.histogramName(species.getName(), motif);
-                                auto entry = cutoffs.emplace(filename, 0.0f);
-                                if (entry.second) {
-                                        ScoreHistogram hist;
-                                        if (hist.loadHistogram(histdir, filename)) {
-                                                entry.first->second = hist.getScoreCutoff(pvalue);
-                                        } else {
-                                                if (requirePrecomputed)
-                                                        throw runtime_error("Missing histogram: " + histdir + filename +
-                                                                            ".dat. Run blamm hist first.");
-                                                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(),
-                                                                           ScoreHistogram::defaultBins);
-                                                theoretical.addTheoretical(motif, background);
-                                                entry.first->second = theoretical.getScoreCutoff(pvalue);
-                                                ++computed;
-                                        }
-                                }
-                                motif.setThreshold(entry.first->second);
+                                if (allScores)
+                                        motif.setThreshold(motif.getMinScore());
+                                else if (pvalue == 0)
+                                        motif.setThreshold(numeric_limits<float>::infinity());
+                                else
+                                        motif.setThreshold(cutoffs[speciesID][i]);
+                                ++i;
                         }
-                        if (computed)
-                                cout << "Computed " << computed << " missing theoretical histogram(s) in memory.\n";
                 }
 
                 // Prepare immutable output metadata before starting this group's workers.

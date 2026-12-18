@@ -476,6 +476,11 @@ public:
         void addReverseComplements();
 
         /**
+         * Compute PWM weights without allocating the scan matrix.
+         */
+        void generateWeights(const Species& species, float pseudoCount);
+
+        /**
          * Fill in the elements of matrix P
          * @param species Sequence group supplying the default background
          * @param pseudoCount Pseudo counts for both the motif PFM and bgCounts

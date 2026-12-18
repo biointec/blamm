@@ -734,8 +734,7 @@ void MotifContainer::generateMatrixTiles(size_t tileMinZeroArea)
                 ofs << i+1 << "\t" << height[i] << "\n";*/
 }
 
-void MotifContainer::generateMatrix(const Species& species,
-                                    float pseudoCount, bool maxScoreOnly)
+void MotifContainer::generateWeights(const Species& species, float pseudoCount)
 {
         if (useMemeBackground) {
                 preciseBackground = memeBackground;
@@ -750,6 +749,12 @@ void MotifContainer::generateMatrix(const Species& species,
         // compute the PWM for each motif
         for (auto& motif : motifs)
                 motif.PFM2PWM(background, pseudoCount);
+}
+
+void MotifContainer::generateMatrix(const Species& species,
+                                    float pseudoCount, bool maxScoreOnly)
+{
+        generateWeights(species, pseudoCount);
 
         // allocate memory for matrix P
         size_t nRows = 4 * getMaxMotifLen();
