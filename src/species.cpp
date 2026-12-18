@@ -178,36 +178,25 @@ static string fastaGroup(const string& path)
         return name.empty() ? "default" : name;
 }
 
-static bool dictionaryIsCurrent(const string& input, const struct stat& cached)
+static bool sourceIsCurrent(const string& input, const struct stat& cached)
 {
         struct stat source;
         if (stat(input.c_str(), &source) != 0)
-                throw runtime_error("Cannot access FASTA file: " + input);
+                throw runtime_error("Cannot access input file: " + input);
+        // A replacement may retain the original length and modification time.
 #if defined(__linux__)
-        if (source.st_mtime == cached.st_mtime)
-                return source.st_mtim.tv_nsec <= cached.st_mtim.tv_nsec;
+        if ((source.st_mtime == cached.st_mtime && source.st_mtim.tv_nsec > cached.st_mtim.tv_nsec) ||
+            (source.st_ctime == cached.st_mtime && source.st_ctim.tv_nsec > cached.st_mtim.tv_nsec))
+                return false;
 #endif
-        return source.st_mtime <= cached.st_mtime;
+        return source.st_mtime <= cached.st_mtime && source.st_ctime <= cached.st_mtime;
 }
 
 void SpeciesContainer::prepare(const string& input, DictionaryMode mode)
 {
         const string group = fastaGroup(input);
         const string dict = input + ".dict";
-        if (mode != DictionaryMode::Rebuild) {
-                struct stat cached;
-                if (stat(dict.c_str(), &cached) == 0) {
-                        if (group.empty() || dictionaryIsCurrent(input, cached)) {
-                                load(dict, group.empty() ? "" : input);
-                                return;
-                        }
-                } else if (errno != ENOENT) {
-                        throw runtime_error("Cannot access dictionary: " + dict);
-                }
-                if (mode == DictionaryMode::Require)
-                        throw runtime_error("Missing or outdated dictionary: " + dict + ". Run blamm dict first.");
-        }
-
+        // The current input determines the groups and file list, even with a dictionary.
         if (!group.empty()) {
                 addSeqFile(group, input);
         } else {
@@ -226,6 +215,33 @@ void SpeciesContainer::prepare(const string& input, DictionaryMode mode)
                 }
                 if (manifest.bad() || speciesContainer.empty())
                         throw runtime_error("Cannot read sequence manifest: " + input);
+        }
+
+        if (mode != DictionaryMode::Rebuild) {
+                struct stat cached;
+                if (stat(dict.c_str(), &cached) == 0) {
+                        if (sourceIsCurrent(input, cached)) {
+                                SpeciesContainer saved;
+                                saved.load(dict, group.empty() ? "" : input);
+                                bool current = size() == saved.size();
+                                for (size_t i = 0; current && i < size(); ++i) {
+                                        const auto& species = speciesContainer[i];
+                                        const auto files = species.getSequenceFilenames();
+                                        current = species.getName() == saved[i].getName() &&
+                                                  files == saved[i].getSequenceFilenames();
+                                        for (const auto& file : files)
+                                                current = current && sourceIsCurrent(file, cached);
+                                }
+                                if (current) {
+                                        speciesContainer.swap(saved.speciesContainer);
+                                        return;
+                                }
+                        }
+                } else if (errno != ENOENT) {
+                        throw runtime_error("Cannot access dictionary: " + dict);
+                }
+                if (mode == DictionaryMode::Require)
+                        throw runtime_error("Missing or outdated dictionary: " + dict + ". Run blamm dict first.");
         }
         computeNucleotideComposition();
 }

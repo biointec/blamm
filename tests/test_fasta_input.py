@@ -122,7 +122,9 @@ class FastaInputTest(unittest.TestCase):
         path.write_bytes(gzip.compress(FASTA))
         self.blamm("dict", source)
         path.write_bytes(gzip.compress(FASTA)[:-5])
-        os.utime(path, (1, 1))  # Force use of the dictionary and read failure in a worker.
+        os.utime(path, (1, 1))
+        # Keep the dictionary newer than the broken input to exercise worker failures.
+        os.utime(self.root / (source + ".dict"), None)
         for mode in [(), ("-s",)]:
             result = self.blamm("scan", *mode, "-t", "2", "motifs.jaspar", source, success=False)
             self.assertIn(source, result.stderr)
@@ -158,6 +160,26 @@ class FastaInputTest(unittest.TestCase):
                 result = self.blamm("scan", "motifs.jaspar", name, success=False)
                 self.assertIn("NUL", result.stderr)
                 self.assertIn(name, result.stderr)
+
+    def test_manifest_and_all_its_sources_must_match_dictionary(self):
+        manifest = self.root / "seq.mf"
+        other = self.root / "other.fa"
+        other.write_text(">other\nAAAA\n")
+        self.blamm("dict", "seq.mf")
+        manifest.write_text("genome other.fa\n")
+        strict = ("scan", "--require-precomputed", "-rt", "0", "motifs.jaspar", "seq.mf")
+        self.assertIn("outdated dictionary", self.blamm(*strict, success=False).stderr)
+        before = self.scan("seq.mf", "-rt", "0")
+        self.assertTrue(before[0])
+        self.assertTrue(all(row.startswith("other\t") for row in before[0]))
+
+        self.blamm("dict", "seq.mf")
+        other.write_text(">other\nCCCC\n")
+        os.utime(other, (other.stat().st_mtime + 10,) * 2)
+        self.assertIn("outdated dictionary", self.blamm(*strict, success=False).stderr)
+        after = self.scan("seq.mf", "-rt", "0")
+        self.assertNotEqual(before[1], after[1])
+        self.assertEqual(after[0], self.scan("other.fa", "-rt", "0")[0])
 
 
 if __name__ == "__main__":
