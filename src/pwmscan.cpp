@@ -31,6 +31,7 @@
 #include <limits>
 #include <cstdlib>
 #include <exception>
+#include <cctype>
 
 #include "pwmscan.h"
 #include "sequence.h"
@@ -66,7 +67,8 @@ void PWMScan::printUsage() const
 
         cout << " [file_options]\n";
         cout << "  -H\t--histdir\tdirectory where the histogram file(s) are stored [default = .]\n";
-        cout << "  -o\t--output\tfilename for the motif occurrences [default = occurences.txt]\n\n";
+        cout << "  -o\t--output\toutput filename (.bed selects BED6, otherwise GFF3) [default = occurrences.gff3]\n";
+        cout << "  -f\t--format\tbed or gff3 (overrides filename)\n\n";
 
         cout << " File \"motifs.input\" should contain the motifs in Jaspar format\n";
         cout << "  (see documentation for specification)\n\n";
@@ -80,9 +82,75 @@ void PWMScan::printUsage() const
         cout << " Refer to the documentation for more information\n\n";
 
         cout << " Example:\n";
-        cout << "  blamm scan -o occurences.txt motifs.input sequences.input\n\n";
+        cout << "  blamm scan -rc -o matches.bed motifs.jaspar sequences.mf\n\n";
 
         cout << "Report bugs to Jan Fostier <jan.fostier@ugent.be>\n";
+}
+
+void PWMScan::selectOutputFormat(string format)
+{
+        const bool infer = format.empty();
+        const auto dot = outputFilename.find_last_of('.');
+        if (infer && dot != string::npos)
+                format = outputFilename.substr(dot + 1);
+        for (char& c : format)
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+
+        if (format == "bed")
+                outputFormat = OutputFormat::Bed;
+        else if (!infer && format != "gff" && format != "gff3")
+                throw runtime_error("Unknown output format '" + format + "'. Choose bed or gff3.");
+
+        if (outputFilename.empty())
+                outputFilename = outputFormat == OutputFormat::Bed ? "occurrences.bed" : "occurrences.gff3";
+}
+
+// GFF3 uses different escaping rules for column 1 and attribute values.
+static string escapeGff(const string& value, bool seqID)
+{
+        static const char hex[] = "0123456789ABCDEF";
+        string result;
+        for (unsigned char c : value) {
+                const bool escape = seqID ? !(c && (isalnum(c) || strchr(".:^*$@!+_?-|", c)))
+                                          : (c < 32 || c == 127 || strchr("%;=&,", c));
+                if (escape) {
+                        result += '%';
+                        result += hex[c >> 4];
+                        result += hex[c & 15];
+                } else {
+                        result += c;
+                }
+        }
+        return result;
+}
+
+void PWMScan::checkOutputNames()
+{
+        for (const auto& species : speciesContainer) {
+                for (const auto& name : species.getSeqNames()) {
+                        if (outputFormat == OutputFormat::Bed &&
+                            (name.empty() || name.size() > 255 ||
+                             !all_of(name.begin(), name.end(), [](unsigned char c) {
+                                     return isalnum(c) || c == '_';
+                             })))
+                                throw runtime_error("Invalid BED chromosome name '" + name +
+                                                    "'. Use 1-255 letters, digits or underscores, or select GFF3.");
+                        if (outputFormat == OutputFormat::Gff3 && (name.empty() || name == "."))
+                                throw runtime_error("GFF3 requires a sequence identifier.");
+                }
+        }
+        for (const auto& m : motifContainer) {
+                const auto& name = m.getName();
+                if (name.empty() || m.size() == 0)
+                        throw runtime_error("BED and GFF3 require named motifs of positive length.");
+                if (outputFormat == OutputFormat::Bed &&
+                    (name.size() > 255 || !all_of(name.begin(), name.end(), [](unsigned char c) {
+                            return c >= 32 && c <= 126;
+                    })))
+                        throw runtime_error("BED motif names must contain 1-255 printable ASCII characters.");
+                if (outputFormat == OutputFormat::Gff3)
+                        gffMotifNames.push_back(escapeGff(name, false));
+        }
 }
 
 void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
@@ -92,14 +160,28 @@ void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
 
         // produce a string outside the mutex
         ostringstream oss;
-        for (auto o : occurrences) {
-                oss << sc[o.getSpeciesID()].getSeqName(o.getSequenceID()) << "\t"
-                    << "blamm\t"
-                    << mc[o.getMotifID()].getName() << "\t"
-                    << o.getSequencePos() << "\t"
-                    << o.getSequencePos() + mc[o.getMotifID()].size() << "\t"
-                    << o.getScore() << "\t"
-                    << o.getStrand() << "\t.\t.\n";
+        if (outputFormat == OutputFormat::Gff3)
+                oss.precision(numeric_limits<float>::max_digits10);
+        for (const auto& o : occurrences) {
+                const auto& m = mc[o.getMotifID()];
+                const size_t start = o.getSequencePos(), end = start + m.size();
+                if (outputFormat == OutputFormat::Gff3) {
+                        oss << gffSeqNames[o.getSequenceID()] << "\tblamm\tnucleotide_motif\t"
+                            << start + 1 << '\t' << end << '\t';
+                        if (isfinite(o.getScore()))
+                                oss << o.getScore();
+                        else
+                                oss << '.';
+                        oss << '\t' << o.getStrand() << "\t.\tName=" << gffMotifNames[o.getMotifID()] << '\n';
+                } else {
+                        const auto& range = bedScoreRanges[o.getMotifID()];
+                        const double relative = range.max > range.min ?
+                                (o.getScore() - range.min) / (range.max - range.min) : 0.0;
+                        const long score = lround(1000 * min(1.0, max(0.0, relative)));
+                        oss << sc[o.getSpeciesID()].getSeqNames()[o.getSequenceID()] << '\t'
+                            << start << '\t' << end << '\t' << m.getName() << '\t'
+                            << score << '\t' << o.getStrand() << '\n';
+                }
         }
 
         // dump the string to disk under mutex protection
@@ -510,7 +592,7 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 #endif
 
 PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
-        totMatches(0), outputFilename("occurrences.txt"),
+        totMatches(0),
         absThSpecified(false), absThreshold(0.0), relThSpecified(false),
         relThreshold(0.95), pvalueSpecified(false), pvalue(0.0001),
         maxScoreOnly(false), allScores(false),
@@ -522,6 +604,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 exit(EXIT_FAILURE);
         }
 
+        string format;
         // process optional arguments
         for (int i = 2; i < argc-2; i++) {
                 string arg(argv[i]);
@@ -563,12 +646,21 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         i++;
                 } else if (((arg == "-o") || (arg == "--output")) && (i+1 < argc-2)) {
                         outputFilename = string(argv[i+1]);
+                        if (outputFilename.empty())
+                                throw runtime_error("Output filename cannot be empty.");
+                        i++;
+                } else if ((arg == "-f") || (arg == "--format")) {
+                        if (i+1 >= argc-2 || !*argv[i+1])
+                                throw runtime_error("Expected a format after " + arg);
+                        format = argv[i+1];
                         i++;
                 } else {
                         printUsage();
                         exit(EXIT_FAILURE);
                 }
         }
+
+        selectOutputFormat(format);
 
         // If none of the thresholds is specified, default to relative threshold
         if (!(absThSpecified || relThSpecified || pvalueSpecified))
@@ -678,6 +770,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Using " << numThreads << " thread(s)" << endl;
         }
 
+        // Validate identifiers before truncating either output file.
+        checkOutputNames();
+
         // C) scan the sequences
         ofstream ofsCutoff("PWMthresholds.txt");
         if (!ofsCutoff)
@@ -688,6 +783,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         os.open(outputFilename.c_str());
         if (!os)
                 throw runtime_error("Cannot open output file: " + outputFilename);
+        if (outputFormat == OutputFormat::Gff3)
+                os << "##gff-version 3\n";
 
         size_t speciesID = 0;
         for (auto species : speciesContainer) {
@@ -723,11 +820,21 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         }
                 }
 
+                // Prepare immutable output metadata before starting this group's workers.
+                if (outputFormat == OutputFormat::Gff3) {
+                        gffSeqNames.clear();
+                        for (const auto& name : species.getSeqNames())
+                                gffSeqNames.push_back(escapeGff(name, true));
+                }
+                bedScoreRanges.clear();
                 // write the thresholds to disk
                 for (auto& motif : motifContainer) {
+                        const float minScore = motif.getMinScore(), maxScore = motif.getMaxScore();
+                        if (outputFormat == OutputFormat::Bed)
+                                bedScoreRanges.push_back({minScore, maxScore});
                         ofsCutoff << species.getName() << "\t" << motif.getName() << "\t"
-                                  << motif.getMinScore() << "\t" << motif.getThreshold()
-                                  << "\t" << motif.getMaxScore() << endl;
+                                  << minScore << "\t" << motif.getThreshold()
+                                  << "\t" << maxScore << endl;
                 }
                 if (!ofsCutoff)
                         throw runtime_error("Cannot write output file: PWMthresholds.txt");

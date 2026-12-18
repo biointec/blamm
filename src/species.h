@@ -64,6 +64,10 @@ public:
                 return seqNames[seqID];
         }
 
+        const std::vector<std::string>& getSeqNames() const {
+                return seqNames;
+        }
+
         /**
          * Compute the background frequencies for this species
          */

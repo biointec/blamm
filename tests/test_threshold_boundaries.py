@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from gff3 import read_matches
+
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 MODES = [(), ("-s",)]
@@ -49,11 +51,10 @@ class ThresholdBoundariesTest(unittest.TestCase):
     def scan(self, mode, *threshold, threads=1):
         self.run_blamm("scan", *mode, "-rc", "-t", str(threads), *threshold,
                        "motifs.jaspar", "sequences.mf")
-        rows = [line.split() for line in
-                (self.directory / "occurrences.txt").read_text().splitlines()]
-        keys = [(f[2], int(f[3]), int(f[4]), f[6]) for f in rows]
+        rows = list(read_matches(self.directory))
+        keys = [(r.motif, r.start, r.end, r.strand) for r in rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate matches")
-        return {key: float(row[5]) for key, row in zip(keys, rows)}
+        return {key: row.score for key, row in zip(keys, rows)}
 
     def test_exact_maximum_matches_across_lengths_and_backends(self):
         sequence = "aCgT" * 100
@@ -153,7 +154,7 @@ class ThresholdBoundariesTest(unittest.TestCase):
                     result = self.run_blamm("scan", flag, value, "-t", "1",
                                             "motifs.jaspar", "sequences.mf", success=False)
                     self.assertIn("range [0..1]", result.stderr)
-                    self.assertFalse((self.directory / "occurrences.txt").exists())
+                    self.assertFalse((self.directory / "occurrences.gff3").exists())
 
 
 if __name__ == "__main__":

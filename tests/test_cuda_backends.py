@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from gff3 import read_matches
+
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 FUSED = "--without-fused" not in sys.argv
 if not FUSED:
@@ -54,8 +56,8 @@ class CudaBackendsTest(unittest.TestCase):
                               "motifs.jaspar", "sequences.mf", success=success)
 
     def matches(self):
-        rows = [line.split() for line in (self.root / "occurrences.txt").read_text().splitlines()]
-        found = {(r[0], r[2], r[3], r[4], r[6]): float(r[5]) for r in rows}
+        rows = list(read_matches(self.root))
+        found = {(r.sequence, r.motif, r.start, r.end, r.strand): r.score for r in rows}
         self.assertEqual(len(found), len(rows), "duplicate occurrences")
         return found
 

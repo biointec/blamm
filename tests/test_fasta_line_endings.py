@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from gff3 import read_matches
+
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 
@@ -50,11 +52,7 @@ class FastaLineEndingsTest(unittest.TestCase):
                             "scan", *mode, "-t", str(threads), "-rt", "0.9",
                             "motifs.jaspar", name + ".mf",
                         )
-                        rows = (self.directory / "occurrences.txt").read_text().splitlines()
-                        actual = []
-                        for row in rows:
-                            fields = row.split()
-                            actual.append((fields[0], int(fields[3]), int(fields[4])))
+                        actual = [(r.sequence, r.start, r.end) for r in read_matches(self.directory)]
                         self.assertEqual(sorted(actual), expected)
 
     def test_empirical_histogram_includes_windows_across_lines(self):

@@ -69,7 +69,7 @@ export OPENBLAS_NUM_THREADS=1
 ../build/blamm scan -rc -pt 0.0001 motifs.jaspar sequences.mf
 ```
 
-Matches are written to `occurrences.txt`. Add `-c` to the scan command to use GPUs. The `-rc` option searches both strands; without it, BLAMM searches only the forward strand.
+Matches are written to `occurrences.gff3` by default. Use `-o matches.bed` for BED6 or add `-c` to scan on GPUs. The `-rc` option searches both strands. Without it, BLAMM searches only the forward strand.
 
 BLAMM has its own worker threads. Keep your BLAS library at one thread per call using `OPENBLAS_NUM_THREADS=1` for OpenBLAS, or `MKL_NUM_THREADS=1` for oneMKL. Set BLAMM's worker count with `-t`, for example `-t 4`.
 
@@ -118,7 +118,7 @@ Each histogram produces a `hist_GROUP_MOTIF.dat` data file and a `.gnu` plotting
 ### 3. Scan for matches
 
 ```bash
-blamm scan -rc -pt 0.00001 -o matches.txt motifs.jaspar sequences.mf
+blamm scan -rc -pt 0.00001 -o matches.gff3 motifs.jaspar sequences.mf
 ```
 
 Choose one threshold option:
@@ -147,23 +147,21 @@ Each module accepts `--help` for the full option list.
 
 ## Output
 
-`occurrences.txt` uses a custom tab-separated format:
+BLAMM writes [GFF3](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md) to `occurrences.gff3` by default. Choose a `.bed` filename for [BED6](https://samtools.github.io/hts-specs/BEDv1.pdf).
 
-```text
-chr1    blamm    MA0282.1    22893    22901    13.5375    -    .    .
+```bash
+blamm scan -rc -pt 0.0001 -o matches.gff3 motifs.jaspar sequences.mf
+blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar sequences.mf
 ```
 
-| Column | Contents |
-| --- | --- |
-| 1 | Sequence identifier |
-| 2 | `blamm` |
-| 3 | Motif identifier |
-| 4–5 | Zero-based start (inclusive) and end (exclusive) |
-| 6 | PWM score |
-| 7 | Strand: `+` or `-` |
-| 8–9 | Unused (`.`) |
+| Format | Coordinates | First two bases | Motif identifier | Score |
+| --- | --- | --- | --- | --- |
+| GFF3 | One-based, both ends included | 1–2 | `Name` in column 9 | Raw PWM score |
+| BED6 | Zero-based, end excluded | 0–2 | Column 4 | Relative score scaled to 0–1000 |
 
-Coordinates are measured from the beginning of the input sequence on both strands. A match covering the first two bases has start `0` and end `2`. Match order can vary between runs; sort the file if you need a consistent ordering.
+GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score between the motif's minimum and maximum for the sequence group and rounds to the nearest integer. Constant scores map to 0. BED chromosome names must contain 1–255 ASCII letters, digits or underscores. Use GFF3 for identifiers such as `NC_000001.11`.
+
+Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
 
 `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score.
 

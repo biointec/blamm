@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from gff3 import read_matches
+
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 
@@ -49,7 +51,7 @@ class SequenceCaseTest(unittest.TestCase):
             "scan", "-t", str(threads), "-rc", "-rt", "0.9", *options,
             "motifs.jaspar", name + ".mf",
         )
-        return sorted((self.directory / "occurrences.txt").read_text().splitlines())
+        return sorted(read_matches(self.directory))
 
     def test_scanning_is_case_insensitive_across_blocks_and_strands(self):
         expected = self.scan("upper", 1, "-s")

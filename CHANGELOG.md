@@ -4,8 +4,14 @@
 
 Version 1.1 brings faster GPU scanning, a simpler build system, and improvements to input handling and scoring correctness.
 
+### Breaking changes
+
+- Replaced the custom match format with GFF3. Scans now write `occurrences.gff3` by default. Scripts reading the former `occurrences.txt` format should skip the GFF3 header, read the motif identifier from `Name` in column 9, and subtract 1 from the start to recover the previous coordinates. The end stays the same.
+- Building BLAMM now requires CMake 3.22 or newer.
+
 ### Added
 
+- BED6 output with zero-based, half-open coordinates and scores scaled to 0–1000. Use `-o matches.bed` or `--format bed`.
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
 - Automatic selection of the fused backend on supported GPUs, with cuBLAS fallback. Set `BLAMM_CUDA_BACKEND` to `auto`, `fused`, or `cublas` to control selection.
 - CUDA builds targeting multiple GPU generations, with PTX for forward compatibility.
@@ -13,11 +19,10 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Changed
 
-- Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets. **CMake 3.22 or newer is now required.**
+- Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.
 - Added explicit build options for CPU-only, cuBLAS, and fused CUDA configurations. The fused backend requires CUTLASS 3.9.2, CUDA 11.4 or newer, and C++17 support.
 - Rewrote the README with current build instructions, a clearer scanning workflow, and updated dependency guidance.
-- Clarified the output format and its zero-based, half-open coordinates.
 
 ### Fixed
 
