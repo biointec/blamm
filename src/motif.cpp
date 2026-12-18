@@ -588,64 +588,42 @@ void MotifContainer::loadJasparMotifs(const std::string& filename,
         if (!ifs)
                 throw runtime_error("Could not open file: " + filename);
 
-        while (ifs.good()) {
-                string motifName, temp;
-                ifs >> motifName;
-                if (!motifName.empty())
-                        motifName = motifName.substr(1);
-                getline(ifs, temp);
-                if (!ifs)
-                        break;
+        string name, line;
+        while (ifs >> name) {
+                if (name.size() < 2 || name[0] != '>')
+                        throw runtime_error("Expected a JASPAR motif identifier in " + filename);
+                name.erase(0, 1);
+                getline(ifs, line); // optional description
 
-                vector<vector<size_t> > freq(4);
-                for (size_t i = 0; i < 4; i++) {
-                        getline(ifs, temp);
-
-                        istringstream iss(temp);
-                        iss >> temp;
-                        iss >> temp;
-
-                        while (iss) {
+                array<vector<size_t>, 4> freq;
+                for (size_t i = 0; i < freq.size(); ++i) {
+                        auto invalid = [&]() {
+                                return runtime_error("Invalid JASPAR row " + string(1, "ACGT"[i]) +
+                                                     " for " + name + " in " + filename);
+                        };
+                        if (!getline(ifs, line))
+                                throw invalid();
+                        istringstream row(line);
+                        char base, bracket;
+                        if (!(row >> base >> bracket) || base != "ACGT"[i] || bracket != '[')
+                                throw invalid();
+                        while (row >> ws && row.peek() != ']') {
                                 size_t count;
-                                iss >> count;
-                                if (!iss)
-                                        break;
-
+                                if (row.peek() == '-' || !(row >> count))
+                                        throw invalid();
                                 freq[i].push_back(count);
                         }
+                        if (!(row >> bracket) || bracket != ']' || !(row >> ws).eof() ||
+                            freq[i].empty() || freq[i].size() != freq[0].size())
+                                throw invalid();
                 }
 
-                motifs.push_back(Motif(motifName));
-                for (size_t i = 0; i < freq[0].size(); i++)
+                motifs.emplace_back(name);
+                for (size_t i = 0; i < freq[0].size(); ++i)
                         motifs.back().addCharacter({freq[0][i], freq[1][i], freq[2][i], freq[3][i]});
         }
-
-        /*for (Motif& m : motifs) {
-                vector<string> consensus(m.getCount(), string(m.size(), 'A'));
-                vector<array<size_t, 4> > PFM = m.getPFM();
-
-                for (size_t j = 0; j < m.size(); j++) {
-                        size_t c = 0;
-                        // fill the As
-                        for (size_t i = 0; i < PFM[j][0]; i++)
-                                consensus[c++][j] = 'A';
-                        // fill the Cs
-                        for (size_t i = 0; i < PFM[j][1]; i++)
-                                consensus[c++][j] = 'C';
-                        // fill the Gs
-                        cout << c + PFM[j][2] << "\t" <<  m.getCount() << endl;
-                        for (size_t i = 0; i < PFM[j][2]; i++)
-                                consensus[c++][j] = 'G';
-                        // fill the Ts
-                        cout << c + PFM[j][3] << "\t" <<  m.getCount() << endl;
-                        for (size_t i = 0; i < PFM[j][3]; i++)
-                                consensus[c++][j] = 'T';
-                }
-
-                ofstream ofs(m.getName());
-                for (size_t i = 0; i < m.getCount(); i++)
-                        ofs << consensus[i] << "\n";
-        }*/
+        if (ifs.bad())
+                throw runtime_error("Error reading JASPAR file: " + filename);
 
         sort(motifs.begin(), motifs.end());
 }

@@ -136,6 +136,14 @@ class FastaInputTest(unittest.TestCase):
                 result = self.blamm(module, "empty.jaspar", "genome.fa", success=False)
                 self.assertIn("No motifs", result.stderr)
 
+    def test_incomplete_jaspar_matrix(self):
+        rows = ">m\nA [ 4 1 ]\nC [ 2 4 ]\nG [ 7 3 ]\n"
+        for last in ("", "T [ ]", "T [ 1 ]", "T [ 0 1 2 ]", "T [ 1 2", "T [ x 2 ]"):
+            (self.root / "bad.jaspar").write_text(rows + last)
+            for module in ("scan", "hist"):
+                result = self.blamm(module, "bad.jaspar", "genome.fa", success=False)
+                self.assertIn("Invalid JASPAR row", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
