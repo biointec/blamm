@@ -57,12 +57,13 @@ void PWMScan::printUsage() const
         cout << "  -h\t--help\t\tdisplay help message\n";
         cout << "  -s\t--simple\tenable simple (slower) scan algorithm\n";
         cout << "  -c\t--cuda\t\tenable the CUDA scan algorithm\n";
-        cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n\n";
+        cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n";
+        cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n\n";
 
         cout << " [options arg]\n";
         cout << "  -at\t--absthreshold\tset the minimal absolute score for a motif occurrence\n";
         cout << "  -rt\t--relthreshold\tset the minimal relative score [0..1] for a motif occurrence (default = 0.95)\n";
-        cout << "  -pt\t--pthreshold\tcompute the motif score threshold from p-value [0..1] (default = 1E-4)\n";
+        cout << "  -pt\t--pthreshold\tcompute the motif score threshold from p-value [0..1]\n";
         cout << "  -t\t--numthreads\tset the number of parallel threads [default = #cores]\n\n";
 
         cout << " [file_options]\n";
@@ -153,6 +154,16 @@ void PWMScan::checkOutputNames()
         }
 }
 
+void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t motifID,
+                               size_t speciesID, const SeqPos& pos, float score,
+                               const char* window) const
+{
+        const char strand = motifContainer[motifID].isRevCompl() ? '-' : '+';
+        const unsigned int index = reportPvalues ? pvalueTables[motifID].index(window) : 0;
+        occurrences.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
+                                 strand, score, index);
+}
+
 void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
 {
         const MotifContainer& mc = motifContainer;
@@ -172,7 +183,10 @@ void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
                                 oss << o.getScore();
                         else
                                 oss << '.';
-                        oss << '\t' << o.getStrand() << "\t.\tName=" << gffMotifNames[o.getMotifID()] << '\n';
+                        oss << '\t' << o.getStrand() << "\t.\tName=" << gffMotifNames[o.getMotifID()];
+                        if (reportPvalues)
+                                oss << ";pvalue=" << pvalueTables[o.getMotifID()].probability(o.getPvalueIndex());
+                        oss << '\n';
                 } else {
                         const auto& range = bedScoreRanges[o.getMotifID()];
                         const double relative = range.max > range.min ?
@@ -226,9 +240,8 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
                         if (maxScoreOnly)
                                 thisScore = m.getThreshold();
 
-                        char strand = m.isRevCompl() ? '-' : '+';
-                        motifOcc.push_back(MotifOccurrence(motifIdx, speciesID, seqPos.getSeqIndex(),
-                                                           seqPos.getSeqPos(), strand, thisScore));
+                        appendOccurrence(motifOcc, motifIdx, speciesID, seqPos, thisScore,
+                                         sm.getWindow(i, offset));
                 }
         }
 }
@@ -259,9 +272,8 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         if (maxScoreOnly)
                                 thisScore = m.getThreshold();
 
-                        char strand = m.isRevCompl() ? '-' : '+';
-                        motifOcc.push_back(MotifOccurrence(motifIdx, speciesID, seqPos.getSeqIndex(),
-                                                           seqPos.getSeqPos(), strand, thisScore));
+                        appendOccurrence(motifOcc, motifIdx, speciesID, seqPos, thisScore,
+                                         sm.getWindow(i, offset));
                 }
         }
 }
@@ -299,9 +311,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                                                 continue;
                                 }
 
-                                char strand = m.isRevCompl() ? '-' : '+';
-                                occurrences.push_back(MotifOccurrence(j, speciesID, seqPos.getSeqIndex(),
-                                                                      seqPos.getSeqPos(), strand, thisScore));
+                                appendOccurrence(occurrences, j, speciesID, seqPos, thisScore, pattern.data());
                         }
 
                         if (occurrences.size() > settings.flushOutput) {
@@ -614,6 +624,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         exit(EXIT_SUCCESS);
                 } else if ((arg == "-rc") || (arg == "--revcompl")) {
                         revCompl = true;
+                } else if (arg == "--pvalues") {
+                        reportPvalues = true;
                 } else if ((arg == "-s") || (arg == "--simple")) {
                         simpleMode = true;
                 } else if ((arg == "-c") || (arg == "--cuda")) {
@@ -661,6 +673,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         }
 
         selectOutputFormat(format);
+        if (reportPvalues && outputFormat != OutputFormat::Gff3)
+                throw runtime_error("Per-hit p-values require GFF3 output. Use -f gff3.");
 
         // If none of the thresholds is specified, default to relative threshold
         if (!(absThSpecified || relThSpecified || pvalueSpecified))
@@ -821,6 +835,12 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 }
 
                 // Prepare immutable output metadata before starting this group's workers.
+                if (reportPvalues) {
+                        pvalueTables.clear();
+                        pvalueTables.reserve(motifContainer.size());
+                        for (const auto& motif : motifContainer)
+                                pvalueTables.emplace_back(motif, species.getNuclCounts(), settings.pseudocount);
+                }
                 if (outputFormat == OutputFormat::Gff3) {
                         gffSeqNames.clear();
                         for (const auto& name : species.getSeqNames())

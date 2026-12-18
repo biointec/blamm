@@ -106,6 +106,8 @@ private:
         enum class OutputFormat { Gff3, Bed };
         OutputFormat outputFormat = OutputFormat::Gff3;
         std::vector<std::string> gffSeqNames, gffMotifNames;
+        bool reportPvalues = false;
+        std::vector<PvalueTable> pvalueTables;
         struct ScoreRange { double min, max; };
         std::vector<ScoreRange> bedScoreRanges;
         std::string outputFilename;     // occurrences filename
@@ -140,6 +142,9 @@ private:
 
         void selectOutputFormat(std::string format);
         void checkOutputNames();
+        void appendOccurrence(std::vector<MotifOccurrence>& occurrences, size_t motifID,
+                              size_t speciesID, const SeqPos& pos, float score,
+                              const char* window) const;
 
         /**
          * Matrix filtering threshold; reported thresholds stay in PWM units.

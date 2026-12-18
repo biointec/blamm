@@ -15,7 +15,7 @@ function(blamm_add_test name script)
         ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
 endfunction()
 
-foreach(_test histogram sequence_case fasta_line_endings scan_output threshold_boundaries)
+foreach(_test histogram sequence_case fasta_line_endings scan_output threshold_boundaries pvalues)
     blamm_add_test("${_test}" "test_${_test}")
 endforeach()
 if(NOT BLAMM_HAVE_CUDA)

@@ -150,7 +150,7 @@ Each module accepts `--help` for the full option list.
 BLAMM writes [GFF3](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md) to `occurrences.gff3` by default. Choose a `.bed` filename for [BED6](https://samtools.github.io/hts-specs/BEDv1.pdf).
 
 ```bash
-blamm scan -rc -pt 0.0001 -o matches.gff3 motifs.jaspar sequences.mf
+blamm scan -rc -pt 0.0001 --pvalues -o matches.gff3 motifs.jaspar sequences.mf
 blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar sequences.mf
 ```
 
@@ -164,6 +164,12 @@ GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score b
 Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
 
 `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score.
+
+### Per-hit p-values
+
+Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the sequence group's nucleotide frequencies.
+
+BLAMM uses dynamic programming to compute probabilities for the 1,024 highest distinct PWM scores directly. For lower scores, it uses a fine score grid to limit memory use. Reporting works with any threshold and leaves matches and raw scores unchanged. Since `-pt` uses a separate histogram for filtering, a reported p-value can exceed the requested cutoff.
 
 ## Advanced settings
 

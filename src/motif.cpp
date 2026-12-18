@@ -167,6 +167,139 @@ size_t char2idx(char c)
         return 4;
 }
 
+// Keep the highest distinct scores without quantizing. A discarded prefix
+// cannot re-enter the top ranks: every better prefix can take a zero-loss
+// extension. Merge the four sorted extensions, summing all ties at each step.
+bool PvalueTable::buildExactTail(const array<double, 4>& prob)
+{
+        const size_t limit = 1024;
+        using State = pair<double, double>; // loss, probability mass
+        vector<State> current(1, State(0.0, 1.0)), next;
+        bool complete = true;
+        for (const auto& row : losses) {
+                next.clear();
+                array<size_t, 4> pos = {};
+                array<double, 4> head = row;
+                while (true) {
+                        const double loss = *min_element(head.begin(), head.end());
+                        if (!isfinite(loss))
+                                break;
+                        if (next.size() == limit) {
+                                complete = false;
+                                break;
+                        }
+                        double mass = 0;
+                        for (size_t b = 0; b < 4; ++b) {
+                                while (head[b] == loss) {
+                                        mass += current[pos[b]].second * prob[b];
+                                        ++pos[b];
+                                        head[b] = pos[b] == current.size() ? numeric_limits<double>::infinity()
+                                                                           : current[pos[b]].first + row[b];
+                                }
+                        }
+                        next.emplace_back(loss, mass);
+                }
+                current.swap(next);
+        }
+        double tail = 0;
+        for (const auto& state : current) {
+                exactLosses.push_back(state.first);
+                tail += state.second;
+                cumulative.push_back(min(tail, 1.0));
+        }
+        if (complete)
+                cumulative.back() = 1.0;
+        return complete;
+}
+
+PvalueTable::PvalueTable(const Motif& motif, const array<size_t, 4>& counts, double pseudocount)
+{
+        // The scanned word is always in reference orientation. For minus hits
+        // the PWM has already been reverse-complemented, so use the same
+        // reference base probabilities on both strands.
+        array<double, 4> prob;
+        const double total = accumulate(counts.begin(), counts.end(), 4 * pseudocount);
+        for (size_t b = 0; b < 4; ++b) {
+                prob[b] = (counts[b] + pseudocount) / total;
+                if (!isfinite(prob[b]) || prob[b] <= 0 || !(total > 0))
+                        throw runtime_error("Invalid nucleotide background for --pvalues. Use a positive PSEUDOCOUNT.");
+        }
+
+        // Recompute the PWM in double precision so rounding individual
+        // FP32 weights cannot split tied words. The row normalization
+        // cancels when subtracting the best weight. As in PFM2PWM, only
+        // the score denominator is complemented for the reverse strand.
+        const auto pfm = motif.getPFM();
+        double range = 0;
+        losses.resize(motif.size());
+        for (size_t i = 0; i < motif.size(); ++i) {
+                array<double, 4> row;
+                for (size_t b = 0; b < 4; ++b) {
+                        const double bg = prob[motif.isRevCompl() ? 3 - b : b];
+                        row[b] = log2((pfm[i][b] + pseudocount) / bg);
+                        if (!isfinite(row[b]))
+                                throw runtime_error("--pvalues requires finite PWM weights for " +
+                                                    motif.getName() + ". Use a positive PSEUDOCOUNT.");
+                }
+                auto bounds = minmax_element(row.begin(), row.end());
+                range += *bounds.second - *bounds.first;
+                for (size_t b = 0; b < 4; ++b)
+                        losses[i][b] = *bounds.second - row[b];
+        }
+        bins.resize(motif.size());
+        if (buildExactTail(prob))
+                return;
+
+        // For the remaining scores use a bounded grid, independent of the
+        // filtering histogram. Accumulate from best to worst to retain tiny tails.
+        const double scale = 16384.0 / range;
+        vector<double> distribution(1, 1.0), next;
+        for (size_t i = 0; i < motif.size(); ++i) {
+                auto& bin = bins[i];
+                for (size_t b = 0; b < 4; ++b)
+                        bin[b] = lround(losses[i][b] * scale);
+                next.assign(distribution.size() + *max_element(bin.begin(), bin.end()), 0.0);
+                for (size_t b = 0; b < 4; ++b)
+                        for (size_t j = 0; j < distribution.size(); ++j)
+                                next[j + bin[b]] += distribution[j] * prob[b];
+                distribution.swap(next);
+        }
+        partial_sum(distribution.begin(), distribution.end(), distribution.begin());
+        // Less significant hits cannot have smaller p-values than the
+        // last exact score, even if a nearby score rounds across the boundary.
+        const double lastExact = cumulative.back();
+        cumulative.reserve(cumulative.size() + distribution.size());
+        for (double p : distribution)
+                cumulative.push_back(max(lastExact, p / distribution.back()));
+}
+
+unsigned int PvalueTable::index(const char* window) const
+{
+        static const auto baseIndex = [] {
+                array<unsigned char, 256> lookup;
+                for (size_t i = 0; i < lookup.size(); ++i)
+                        lookup[i] = char2idx(static_cast<char>(i));
+                return lookup;
+        }();
+
+        // Match the discretization of the null. Rounding the final FP32
+        // sum instead can exclude the hit's own probability mass.
+        double loss = 0;
+        unsigned int bin = 0;
+        for (size_t i = 0; i < losses.size(); ++i) {
+                const size_t base = baseIndex[static_cast<unsigned char>(window[i])];
+                assert(base < 4); // FastaBatch splits blocks at ambiguous bases.
+                loss += losses[i][base];
+                bin += bins[i][base];
+        }
+        if (loss <= exactLosses.back()) {
+                // Include ties that differ only by roundoff in the log sum.
+                const double tolerance = 16 * numeric_limits<double>::epsilon() * (loss + 1) * losses.size();
+                return upper_bound(exactLosses.begin(), exactLosses.end(), loss + tolerance) - exactLosses.begin() - 1;
+        }
+        return exactLosses.size() + bin;
+}
+
 void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& background,
                                        map<float, float>& spectrum) const
 {

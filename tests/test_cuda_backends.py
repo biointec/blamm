@@ -61,6 +61,25 @@ class CudaBackendsTest(unittest.TestCase):
         self.assertEqual(len(found), len(rows), "duplicate occurrences")
         return found
 
+    def test_pvalues_match_cpu(self):
+        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 17\n")
+
+        def annotated_hits():
+            hits = []
+            for row in (self.root / "occurrences.gff3").read_text().splitlines()[1:]:
+                seq, _, _, start, end, _, strand, _, attrs = row.split("\t")
+                self.assertIn(";pvalue=", attrs)
+                hits.append((seq, start, end, strand, attrs))
+            self.assertTrue(hits)
+            return sorted(hits)
+
+        flags = ("--pvalues", "-pt", "0.0001")
+        self.run_blamm("auto", "scan", "-rc", "-t", "2", *flags, "motifs.jaspar", "sequences.mf")
+        expected = annotated_hits()
+        for backend in (["cublas", "fused"] if FUSED else ["cublas"]):
+            self.scan(backend, *flags)
+            self.assertEqual(annotated_hits(), expected)
+
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
         self.assertIn("fused FP32" if FUSED else "cuBLAS FP32", result.stdout)

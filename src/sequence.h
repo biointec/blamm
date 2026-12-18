@@ -168,6 +168,8 @@ public:
                 return block[blockPos];
         }
 
+        const char* data() const { return block.data(); }
+
         /**
          * Copy the suffix of this block into a new block
          * @param newBlock New block (output)
@@ -383,6 +385,10 @@ public:
          */
         SeqPos getSeqPos(size_t row, size_t col) const {
                 return block.getSeqPos(K*row + col);
+        }
+
+        const char* getWindow(size_t row, size_t col) const {
+                return block.data() + K*row + col;
         }
 
         /**

@@ -92,6 +92,14 @@ class ScanOutputTest(unittest.TestCase):
         self.assertFalse((self.directory / "occurrences.txt").exists())
         self.assertIn("Wrote 7 matches", result.stdout)
 
+    def test_pvalues_require_gff3(self):
+        path = self.directory / "hits.bed"
+        path.write_text("existing output\n")
+        for mode in [("--pvalues",), ("--pvalues", "-f", "bed")]:
+            result = self.scan(mode=mode, output=path.name)
+            self.assert_output_failure(result, "require GFF3")
+            self.assertEqual(path.read_text(), "existing output\n")
+
     def test_bed_and_gff3_coordinates_and_scores(self):
         # On ACGTACGT the AC motif has a perfect forward match at the
         # first two bases and a perfect reverse match at the last two.

@@ -558,6 +558,22 @@ public:
         }
 };
 
+// Inclusive upper-tail probabilities for one oriented PWM and background.
+// Index by loss from the best score, so index zero includes all optimal words.
+class PvalueTable {
+        std::vector<std::array<double, 4>> losses;
+        std::vector<std::array<unsigned int, 4>> bins;
+        std::vector<double> exactLosses;
+        std::vector<double> cumulative;
+
+        bool buildExactTail(const std::array<double, 4>& prob);
+
+public:
+        PvalueTable(const Motif& motif, const std::array<size_t, 4>& counts, double pseudocount);
+        unsigned int index(const char* window) const;
+        double probability(unsigned int index) const { return cumulative[index]; }
+};
+
 // ============================================================================
 // MOTIF OCCURRENCES
 // ============================================================================
@@ -567,6 +583,7 @@ private:
         unsigned int motifID;
         unsigned int speciesID;
         unsigned int sequenceID;
+        unsigned int pvalueIndex;
         size_t sequencePos;
         char strand;
         float score;
@@ -585,12 +602,15 @@ public:
          * @param sequencePos The sequence position identifier
          * @param strand + or - strand
          * @param score The motif score
+         * @param pvalueIndex Index in the motif's optional probability table
          */
         MotifOccurrence(unsigned int motifID, unsigned int speciesID,
                         unsigned int sequenceID, size_t sequencePos,
-                        char strand, float score) :
+                        char strand, float score, unsigned int pvalueIndex) :
                 motifID(motifID), speciesID(speciesID), sequenceID(sequenceID),
-                sequencePos(sequencePos), strand(strand), score(score) {}
+                pvalueIndex(pvalueIndex), sequencePos(sequencePos), strand(strand), score(score) {}
+
+        unsigned int getPvalueIndex() const { return pvalueIndex; }
 
         /**
          * Get the motif identifier
