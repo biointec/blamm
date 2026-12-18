@@ -29,6 +29,8 @@
 #include <functional>
 #include <cmath>
 #include <limits>
+#include <cstdlib>
+#include <exception>
 
 #include "pwmscan.h"
 #include "sequence.h"
@@ -36,6 +38,9 @@
 
 #ifdef HAVE_CUDA
         #include <cuda_runtime.h>
+#ifdef HAVE_FUSED_CUDA
+        #include "cuda/fused_fp32.h"
+#endif
 #endif
 
 using namespace std;
@@ -411,11 +416,28 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         for (size_t i = 0; i < matrixTiles.size(); i++)
                                 p.A_array[i] = d_S + 4*offset*p.LDA[i];
 
-                        Matrix::sgemm_batch_cuda(handle, p);
-                        kernel_wrapper(d_R, R.nRows(), R.nCols(), d_threshold,
-                                       d_occIdx, d_occScore, d_nOcc);
+#ifdef HAVE_FUSED_CUDA
+                        if (fusedDevices[devID]) {
+                                for (size_t i = 0; i < matrixTiles.size(); i++) {
+                                        cudaError_t status = fusedFP32GemmFilter(
+                                                p.A_array[i], p.B_array[i], h, p.n[i], p.k[i], p.LDB[i],
+                                                matrixTiles[i].colStart, d_R, d_threshold,
+                                                d_occIdx, d_occScore, d_nOcc, 2 * R.nRows() * R.nCols());
+                                        if (status != cudaSuccess)
+                                                throw runtime_error(string("Fused FP32 GEMM failed: ") + cudaGetErrorString(status));
+                                }
+                        } else
+#endif
+                        {
+                                Matrix::sgemm_batch_cuda(handle, p);
+                                kernel_wrapper(d_R, R.nRows(), R.nCols(), d_threshold,
+                                               d_occIdx, d_occScore, d_nOcc);
+                        }
                         int prevOcc = nOcc;
-                        cublasGetVector(1, sizeof(int), d_nOcc, 1, &nOcc, 1);
+                        if (cublasGetVector(1, sizeof(int), d_nOcc, 1, &nOcc, 1) != CUBLAS_STATUS_SUCCESS)
+                                throw runtime_error("Cannot retrieve CUDA occurrence count");
+                        if (nOcc < prevOcc || nOcc > int(2 * R.nRows() * R.nCols()))
+                                throw runtime_error("CUDA occurrence buffer overflow");
                         offset_v[offset] = nOcc - prevOcc;
 
                         // don't retreive vector yet if insufficient results are on the GPU
@@ -467,12 +489,21 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
         // start one thread per GPU device
         ProgressIndicator progInd;
         vector<thread> workerThreads(numDevices);
+        vector<exception_ptr> errors(numDevices);
         for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread(&PWMScan::scanThreadCUBLAS, this, i,
-                                          speciesID, ref(progInd), ref(seqBatch));
+                workerThreads[i] = thread([&, i]() {
+                        try {
+                                scanThreadCUBLAS(i, speciesID, progInd, seqBatch);
+                        } catch (...) {
+                                errors[i] = current_exception();
+                        }
+                });
 
         // wait for worker threads to finish
         for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
+        for (auto error : errors)
+                if (error)
+                        rethrow_exception(error);
 
         progInd.finalize();
 }
@@ -599,6 +630,43 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         throw runtime_error("CUDA error: no devices found.");
 
                 cout << "Using " << numDevices << " GPU devices" << endl;
+
+                // CUDA indices, cuBLAS dimensions, and the occurrence counter are signed ints.
+                const size_t maxInt = numeric_limits<int>::max();
+                const size_t height = settings.matrix_S_h;
+                if (!height || !settings.matrix_S_w || height > maxInt / 4 ||
+                    !motifContainer.size() ||
+                    motifContainer.size() > maxInt / 2 / height ||
+                    motifContainer.getMaxMotifLen() > maxInt / 4 / motifContainer.size() ||
+                    settings.matrix_S_w > maxInt / (4 * height) ||
+                    motifContainer.getMaxMotifLen() - 1 > maxInt / (4 * height) - settings.matrix_S_w)
+                        throw runtime_error("CUDA matrix dimensions exceed the supported range");
+
+                const char* backendEnv = getenv("BLAMM_CUDA_BACKEND");
+                string backend = backendEnv ? backendEnv : "auto";
+                if (backend != "auto" && backend != "fused" && backend != "cublas")
+                        throw runtime_error("BLAMM_CUDA_BACKEND must be auto, fused, or cublas");
+                fusedDevices.assign(numDevices, false);
+                for (int device = 0; device < numDevices; device++) {
+                        string unavailable = "not enabled in this build";
+#ifdef HAVE_FUSED_CUDA
+                        if (backend != "cublas") {
+                                // The kernel uses a two-dimensional grid; y is limited to 65535.
+                                cudaError_t available = height <= 128 * 65535 ?
+                                        initializeFusedFP32(device) : cudaErrorInvalidValue;
+                                fusedDevices[device] = available == cudaSuccess;
+                                if (available != cudaSuccess) {
+                                        unavailable = cudaGetErrorString(available);
+                                        cudaGetLastError(); // Do not leave an optional probe's error pending.
+                                }
+                        }
+#endif
+                        if (backend == "fused" && !fusedDevices[device])
+                                throw runtime_error("Fused FP32 CUDA backend unavailable on GPU " +
+                                                    to_string(device) + ": " + unavailable);
+                        cout << "GPU " << device << ": "
+                             << (fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
+                }
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;

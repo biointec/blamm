@@ -1,0 +1,33 @@
+option(BLAMM_TEST_CUDA "Run tests that require an NVIDIA GPU" OFF)
+if(BLAMM_TEST_CUDA AND NOT BLAMM_HAVE_CUDA)
+    message(FATAL_ERROR "BLAMM_TEST_CUDA requires a CUDA-enabled build")
+endif()
+find_package(Python3 3.8 QUIET COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    message(STATUS "Python 3.8+ not found; Python tests are not registered")
+    return()
+endif()
+
+function(blamm_add_test name script)
+    add_test(NAME "${name}" COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/${script}.py" "$<TARGET_FILE:blamm>" ${ARGN})
+    set_tests_properties("${name}" PROPERTIES TIMEOUT 240 LABELS cpu
+        ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;MKL_NUM_THREADS=1")
+endfunction()
+
+foreach(_test histogram sequence_case fasta_line_endings scan_output threshold_boundaries)
+    blamm_add_test("${_test}" "test_${_test}")
+endforeach()
+if(NOT BLAMM_HAVE_CUDA)
+    blamm_add_test(cuda_unavailable test_cuda_unavailable)
+endif()
+if(BLAMM_TEST_CUDA)
+    blamm_add_test(cuda_threshold_boundaries test_threshold_boundaries --cuda)
+    if(BLAMM_HAVE_FUSED_CUDA)
+        blamm_add_test(cuda_backends test_cuda_backends)
+    else()
+        blamm_add_test(cuda_backends test_cuda_backends --without-fused)
+    endif()
+    set_tests_properties(cuda_threshold_boundaries cuda_backends PROPERTIES
+        LABELS cuda RESOURCE_LOCK blamm_gpu)
+endif()

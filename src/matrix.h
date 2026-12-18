@@ -39,7 +39,7 @@
 // BLAS SINGLE/DOUBLE PRECISION FUNCTION PROTOTYPES
 // ============================================================================
 
-#define sgemm_f77 F77_FUNC (sgemm, SGEMM)
+#define sgemm_f77 BLAMM_SGEMM_SYMBOL
 
 // general matrix-matrix multiplication
 extern "C" void sgemm_f77(const char* transA, const char* transB,
