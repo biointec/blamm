@@ -21,6 +21,7 @@
 #include <string>
 #include <iostream>
 
+#include "blas_threads.h"
 #include "dict.h"
 #include "blstools.h"
 #include "bls.h"
@@ -112,6 +113,7 @@ void runOrthoModule(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+        configureBlasThreads();
         Command command = Command::none;
 
         // parse first parameter

@@ -25,8 +25,11 @@
 #include <algorithm>
 #include <numeric>
 #include <limits>
+#include <cerrno>
+#include <cctype>
 
 #include "motif.h"
+#include "species.h"
 
 using namespace std;
 
@@ -125,16 +128,29 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
         ofs.close();
 }
 
-void ScoreHistogram::loadHistogram(const std::string& dir,
+void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& background,
+                                    size_t length)
+{
+        map<float, float> spectrum;
+        motif.computeTheoreticalSpectrum(numBins, background, spectrum);
+        // Different spectrum scores can map to the same histogram bin.
+        for (const auto& entry : spectrum)
+                addObservation(entry.first, length * entry.second);
+}
+
+bool ScoreHistogram::loadHistogram(const std::string& dir,
                                    const std::string& baseFilename)
 {
         string filename = dir + baseFilename + ".dat";
         ifstream ifs(filename.c_str());
-        if (!ifs)
-                throw runtime_error("Error: cannot read file " + filename + ". "
-                                    "Did you run the hist module?");
+        if (!ifs) {
+                if (errno == ENOENT)
+                        return false;
+                throw runtime_error("Cannot read histogram: " + filename);
+        }
 
-        ifs >> numBins >> minScore >> maxScore;
+        if (!(ifs >> numBins >> minScore >> maxScore) || !numBins || maxScore < minScore)
+                throw runtime_error("Invalid histogram header: " + filename);
         width = (maxScore - minScore) / (float)numBins;
         if (counts != NULL)
                 delete [] counts;
@@ -142,12 +158,11 @@ void ScoreHistogram::loadHistogram(const std::string& dir,
 
         for (size_t i = 0; i < numBins; i++) {
                 float bin; size_t val;
-                ifs >> bin >> val;
+                if (!(ifs >> bin >> val))
+                        throw runtime_error("Invalid histogram data: " + filename);
                 counts[i] = val;
         }
-
-        if (!ifs)
-                throw runtime_error("Unexpected end-of-file reached");
+        return true;
 }
 
 // ============================================================================
@@ -212,16 +227,13 @@ bool PvalueTable::buildExactTail(const array<double, 4>& prob)
         return complete;
 }
 
-PvalueTable::PvalueTable(const Motif& motif, const array<size_t, 4>& counts, double pseudocount)
+PvalueTable::PvalueTable(const Motif& motif, const array<double, 4>& prob, double pseudocount)
 {
         // The scanned word is always in reference orientation. For minus hits
         // the PWM has already been reverse-complemented, so use the same
         // reference base probabilities on both strands.
-        array<double, 4> prob;
-        const double total = accumulate(counts.begin(), counts.end(), 4 * pseudocount);
         for (size_t b = 0; b < 4; ++b) {
-                prob[b] = (counts[b] + pseudocount) / total;
-                if (!isfinite(prob[b]) || prob[b] <= 0 || !(total > 0))
+                if (!isfinite(prob[b]) || prob[b] <= 0)
                         throw runtime_error("Invalid nucleotide background for --pvalues. Use a positive PSEUDOCOUNT.");
         }
 
@@ -229,7 +241,7 @@ PvalueTable::PvalueTable(const Motif& motif, const array<size_t, 4>& counts, dou
         // FP32 weights cannot split tied words. The row normalization
         // cancels when subtracting the best weight. As in PFM2PWM, only
         // the score denominator is complemented for the reverse strand.
-        const auto pfm = motif.getPFM();
+        const auto& pfm = motif.getPFM();
         double range = 0;
         losses.resize(motif.size());
         for (size_t i = 0; i < motif.size(); ++i) {
@@ -351,15 +363,8 @@ void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& ba
         }
 }
 
-void Motif::PFM2PWM(const std::array<size_t, 4>& bgCounts, float pseudoCount)
+void Motif::PFM2PWM(array<float, 4> bgProb, float pseudoCount)
 {
-        // compute the background probability for ACGT
-        float bgTotCounts = (float)accumulate(bgCounts.begin(), bgCounts.end(), 0ull);
-        bgTotCounts += 4.0f * pseudoCount;
-        array<float, 4> bgProb;
-        for (size_t i = 0; i < 4; i++)
-                bgProb[i] = (float(bgCounts[i]) + pseudoCount) / bgTotCounts;
-
         // if the motif is a reverse-complementary motif, also complement the bgProb
         if (revComp) {
                 swap<float>(bgProb[0], bgProb[3]);
@@ -370,7 +375,7 @@ void Motif::PFM2PWM(const std::array<size_t, 4>& bgCounts, float pseudoCount)
         PWM.resize(PFM.size());
         PPM.resize(PFM.size());
         for (size_t i = 0; i < PFM.size(); i++) {
-                float totCounts = (float)accumulate(PFM[i].begin(), PFM[i].end(), 0ull);
+                float totCounts = (float)accumulate(PFM[i].begin(), PFM[i].end(), 0.0);
                 totCounts += 4.0f * pseudoCount;
 
                 for (size_t j = 0; j < 4; j++) {
@@ -442,10 +447,8 @@ void Motif::revCompl()
         // reverse complement the position frequency matrix
         reverse(PFM.begin(), PFM.end());
 
-        for (size_t i = 0; i < PFM.size(); i++) {
-                array<size_t, 4> copy = PFM[i];
-                PFM[i] = array<size_t, 4>{copy[3], copy[2], copy[1], copy[0]};
-        }
+        for (auto& row : PFM)
+                reverse(row.begin(), row.end());
 
         // reverse complement the position weight matrix
         reverse(PWM.begin(), PWM.end());
@@ -493,21 +496,56 @@ ostream& operator<< (ostream& os, const Motif& m)
 // MOTIF CONTAINER
 // ============================================================================
 
-void MotifContainer::load(const std::string& filename, bool loadPermutations)
+void MotifContainer::load(const string& filename, bool loadPermutations, bool useFileBackground)
 {
         vector<Motif> allMotifs;
 
-        if ((filename.size() > 7) && (filename.substr(filename.size() - 7) == ".jaspar"))
+        const auto dot = filename.find_last_of('.');
+        string extension = dot == string::npos ? "" : filename.substr(dot);
+        for (char& c : extension)
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        memeFormat = extension == ".meme";
+        // Some collections distribute minimal MEME files with a .txt suffix.
+        if (extension == ".txt") {
+                ifstream input(filename);
+                string first, second;
+                if (input >> first >> second)
+                        memeFormat = first == "MEME" && second == "version";
+        }
+        useMemeBackground = useFileBackground;
+        if (memeFormat)
+                loadMemeMotifs(filename, allMotifs);
+        else if (extension == ".jaspar")
                 loadJasparMotifs(filename, allMotifs);
         else
                 loadCBMotifs(filename, allMotifs);
+        if (useMemeBackground && (!memeFormat || !memeBackground[0]))
+                throw runtime_error("--meme-background requires a MEME file with background letter frequencies.");
 
         // copy the temporary allmotifs structure to motifs
         for (const auto& motif : allMotifs) {
-                if (loadPermutations || !motif.isPermutation()) {
+                if (memeFormat || loadPermutations || !motif.isPermutation()) {
                         motifs.push_back(motif);
                 }
         }
+}
+
+string MotifContainer::histogramName(const string& group, const Motif& motif) const
+{
+        // MEME identifiers are literal, including names ending in __NN.
+        // Encode path separators in filenames while retaining the original ID in matches.
+        string id;
+        if (memeFormat) {
+                for (char c : motif.getName()) {
+                        if (c == '/') id += "%2F";
+                        else if (c == '\\') id += "%5C";
+                        else if (c == '%') id += "%25";
+                        else id += c;
+                }
+        } else {
+                id = motif.getBaseName();
+        }
+        return "hist_" + group + "_" + id + (useMemeBackground ? ".meme-bg" : "");
 }
 
 void MotifContainer::loadCBMotifs(const std::string& filename,
@@ -712,12 +750,22 @@ void MotifContainer::generateMatrixTiles(size_t tileMinZeroArea)
                 ofs << i+1 << "\t" << height[i] << "\n";*/
 }
 
-void MotifContainer::generateMatrix(const std::array<size_t, 4>& bgCounts,
+void MotifContainer::generateMatrix(const Species& species,
                                     float pseudoCount, bool maxScoreOnly)
 {
+        if (useMemeBackground) {
+                preciseBackground = memeBackground;
+                copy(memeBackground.begin(), memeBackground.end(), background.begin());
+        } else {
+                background = species.getNuclProbabilities(pseudoCount);
+                const auto counts = species.getNuclCounts();
+                const double total = accumulate(counts.begin(), counts.end(), 4.0 * pseudoCount);
+                for (size_t b = 0; b < 4; ++b)
+                        preciseBackground[b] = (counts[b] + double(pseudoCount)) / total;
+        }
         // compute the PWM for each motif
         for (auto& motif : motifs)
-                motif.PFM2PWM(bgCounts, pseudoCount);
+                motif.PFM2PWM(background, pseudoCount);
 
         // allocate memory for matrix P
         size_t nRows = 4 * getMaxMotifLen();

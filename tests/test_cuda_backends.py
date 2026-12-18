@@ -1,5 +1,6 @@
 """Run: python3 tests/test_cuda_backends.py /path/to/blamm [--without-fused]."""
 
+import gzip
 import os
 import pathlib
 import random
@@ -45,7 +46,7 @@ class CudaBackendsTest(unittest.TestCase):
     def run_blamm(self, backend, *args, success=True):
         result = subprocess.run(
             [str(BINARY), *args], cwd=self.root, capture_output=True, text=True,
-            env={**os.environ, "BLAMM_CUDA_BACKEND": backend, "OPENBLAS_NUM_THREADS": "1"},
+            env={**os.environ, "BLAMM_CUDA_BACKEND": backend},
             timeout=90,
         )
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
@@ -76,8 +77,10 @@ class CudaBackendsTest(unittest.TestCase):
         flags = ("--pvalues", "-pt", "0.0001")
         self.run_blamm("auto", "scan", "-rc", "-t", "2", *flags, "motifs.jaspar", "sequences.mf")
         expected = annotated_hits()
+        # Compare preprocessed manifest input with the single-command gzip path.
+        (self.root / "direct.fa.gz").write_bytes(gzip.compress((self.root / "sequences.fa").read_bytes()))
         for backend in (["cublas", "fused"] if FUSED else ["cublas"]):
-            self.scan(backend, *flags)
+            self.run_blamm(backend, "scan", "-c", "-rc", "-t", "2", *flags, "motifs.jaspar", "direct.fa.gz")
             self.assertEqual(annotated_hits(), expected)
 
     def test_selection_and_unavailable_backend(self):

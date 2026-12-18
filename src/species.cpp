@@ -19,6 +19,10 @@
  ***************************************************************************/
 
 #include <numeric>
+#include <cctype>
+#include <cerrno>
+#include <sstream>
+#include <sys/stat.h>
 
 #include "species.h"
 #include "sequence.h"
@@ -102,42 +106,48 @@ void Species::write(std::ofstream& ofs) const
                 ofs << seqName << "\n";
 }
 
-void Species::load(std::ifstream& ifs)
+void Species::load(std::ifstream& ifs, const string& directFasta)
 {
         string temp;
 
         // species name
-        ifs >> temp >> name;
-        assert(temp == "SPECIES");
+        if (!(ifs >> temp >> name) || temp != "SPECIES")
+                throw runtime_error("Invalid dictionary species.");
 
         // number of fasta files
         size_t numFastaFiles;
-        ifs >> temp >> numFastaFiles;
-        assert(temp == "NUM_FASTA_FILES");
+        if (!(ifs >> temp >> numFastaFiles) || temp != "NUM_FASTA_FILES" ||
+            (!directFasta.empty() && numFastaFiles != 1))
+                throw runtime_error("Invalid dictionary FASTA file count.");
 
-        // fasta files
+        // Paths are stored one per line. A direct FASTA may have been
+        // moved together with its dictionary or supplied via another path.
+        getline(ifs, temp);
         for (size_t j = 0; j < numFastaFiles; j++) {
-                ifs >> temp;
-                fastaFiles.insert(temp);
+                if (!getline(ifs, temp) || temp.empty())
+                        throw runtime_error("Invalid dictionary FASTA filename.");
+                if (temp.back() == '\r')
+                        temp.pop_back();
+                fastaFiles.insert(directFasta.empty() ? temp : directFasta);
         }
 
         // total sequence length
-        ifs >> temp >> totSeqLen;
-        assert(temp == "TOT_SEQ_LENGTH");
+        if (!(ifs >> temp >> totSeqLen) || temp != "TOT_SEQ_LENGTH")
+                throw runtime_error("Invalid dictionary sequence length.");
 
         // nucleotide composition
-        ifs >> temp >> nuclCounts[0] >> nuclCounts[1] >> nuclCounts[2]
-            >> nuclCounts[3];
-        assert(temp == "NUCL_COUNT_ACGT");
+        if (!(ifs >> temp >> nuclCounts[0] >> nuclCounts[1] >> nuclCounts[2] >> nuclCounts[3])
+            || temp != "NUCL_COUNT_ACGT")
+                throw runtime_error("Invalid dictionary nucleotide counts.");
 
         // sequence names
         size_t numSequences;
-        ifs >> temp >> numSequences;
-        assert(temp == "NUM_SEQUENCES");
+        if (!(ifs >> temp >> numSequences) || temp != "NUM_SEQUENCES")
+                throw runtime_error("Invalid dictionary sequence count.");
         seqNames.clear();
-        seqNames.reserve(numSequences);
         for (size_t i = 0; i < numSequences; i++) {
-                ifs >> temp;
+                if (!(ifs >> temp))
+                        throw runtime_error("Missing dictionary sequence identifier.");
                 seqNames.push_back(temp);
         }
 }
@@ -145,6 +155,80 @@ void Species::load(std::ifstream& ifs)
 // ============================================================================
 // SPECIES CONTAINER
 // ============================================================================
+
+// Direct FASTA input is shorthand for a one-file, one-group manifest.
+static string fastaGroup(const string& path)
+{
+        string name = path.substr(path.find_last_of("/\\") + 1);
+        string lower = name;
+        for (char& c : lower)
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        if (lower.size() >= 3 && lower.compare(lower.size() - 3, 3, ".gz") == 0)
+                lower.resize(lower.size() - 3);
+        const auto dot = lower.find_last_of('.');
+        if (dot == string::npos)
+                return "";
+        const string ext = lower.substr(dot);
+        if (ext != ".fa" && ext != ".fasta" && ext != ".fna" && ext != ".fas")
+                return "";
+        name.resize(dot);
+        for (char& c : name)
+                if (!isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '.')
+                        c = '_';
+        return name.empty() ? "default" : name;
+}
+
+static bool dictionaryIsCurrent(const string& input, const struct stat& cached)
+{
+        struct stat source;
+        if (stat(input.c_str(), &source) != 0)
+                throw runtime_error("Cannot access FASTA file: " + input);
+#if defined(__linux__)
+        if (source.st_mtime == cached.st_mtime)
+                return source.st_mtim.tv_nsec <= cached.st_mtim.tv_nsec;
+#endif
+        return source.st_mtime <= cached.st_mtime;
+}
+
+void SpeciesContainer::prepare(const string& input, DictionaryMode mode)
+{
+        const string group = fastaGroup(input);
+        const string dict = input + ".dict";
+        if (mode != DictionaryMode::Rebuild) {
+                struct stat cached;
+                if (stat(dict.c_str(), &cached) == 0) {
+                        if (group.empty() || dictionaryIsCurrent(input, cached)) {
+                                load(dict, group.empty() ? "" : input);
+                                return;
+                        }
+                } else if (errno != ENOENT) {
+                        throw runtime_error("Cannot access dictionary: " + dict);
+                }
+                if (mode == DictionaryMode::Require)
+                        throw runtime_error("Missing or outdated dictionary: " + dict + ". Run blamm dict first.");
+        }
+
+        if (!group.empty()) {
+                addSeqFile(group, input);
+        } else {
+                ifstream manifest(input);
+                if (!manifest)
+                        throw runtime_error("Could not open file: " + input);
+                string line;
+                while (getline(manifest, line)) {
+                        istringstream row(line);
+                        string name, path;
+                        if (!(row >> name))
+                                continue;
+                        if (!(row >> path))
+                                throw runtime_error("Expected a group and FASTA filename in " + input);
+                        addSeqFile(name, path);
+                }
+                if (manifest.bad() || speciesContainer.empty())
+                        throw runtime_error("Cannot read sequence manifest: " + input);
+        }
+        computeNucleotideComposition();
+}
 
 void SpeciesContainer::addSeqFile(const string& speciesName,
                                   const string& fastaFilename)
@@ -187,7 +271,7 @@ void SpeciesContainer::write(const std::string& filename)
         ofs.close();
 }
 
-void SpeciesContainer::load(const std::string& filename)
+void SpeciesContainer::load(const string& filename, const string& directFasta)
 {
         ifstream ifs(filename.c_str());
         if (!ifs)
@@ -195,12 +279,13 @@ void SpeciesContainer::load(const std::string& filename)
 
         // number of species
         string temp; size_t numSpecies;
-        ifs >> temp >> numSpecies;
-        assert(temp == "NUM_SPECIES");
+        if (!(ifs >> temp >> numSpecies) || temp != "NUM_SPECIES" || !numSpecies ||
+            (!directFasta.empty() && numSpecies != 1))
+                throw runtime_error("Invalid dictionary: " + filename);
 
         for (size_t i = 0; i < numSpecies; i++) {
                 speciesContainer.push_back(Species("dummy"));
-                speciesContainer.back().load(ifs);
+                speciesContainer.back().load(ifs, directFasta);
         }
 
         ifs.close();

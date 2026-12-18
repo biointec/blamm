@@ -28,6 +28,31 @@ if(NOT BLAMM_SGEMM_SYMBOL)
 endif()
 message(STATUS "BLAS SGEMM symbol: ${BLAMM_SGEMM_SYMBOL}")
 
+# Probe the actual C APIs rather than inferring the vendor from the library
+# name. Generic libblas can point to OpenBLAS, and MKL batching is optional.
+function(blamm_check_blas_api result signature call)
+    string(MD5 _key "${BLAS_LIBRARIES};${BLAS_LINKER_FLAGS};${signature};${call}")
+    check_cxx_source_compiles(
+        "extern \"C\" ${signature}; int main() { ${call}; }"
+        BLAMM_BLAS_API_${_key})
+    set(${result} "${BLAMM_BLAS_API_${_key}}" PARENT_SCOPE)
+endfunction()
+
+blamm_check_blas_api(BLAMM_OPENBLAS_THREADS "void openblas_set_num_threads(int)" "openblas_set_num_threads(1)")
+if(BLAMM_OPENBLAS_THREADS)
+    message(STATUS "BLAS threading: OpenBLAS, one thread per call")
+else()
+    # mkl_set_num_threads is a macro for the mixed-case C symbol in mkl_service.h.
+    blamm_check_blas_api(BLAMM_MKL_THREADS "void MKL_Set_Num_Threads(int)" "MKL_Set_Num_Threads(1)")
+    if(BLAMM_MKL_THREADS)
+        blamm_check_blas_api(BLAMM_MKL_DOMAIN_THREADS "int MKL_Domain_Set_Num_Threads(int, int)"
+                             "MKL_Domain_Set_Num_Threads(1, 1)")
+        message(STATUS "BLAS threading: oneMKL, one thread per call")
+    else()
+        message(STATUS "BLAS threading: no supported thread control API, using library defaults")
+    endif()
+endif()
+
 option(BLAMM_USE_MKL_BATCH "Use the optional oneMKL batched GEMM API" OFF)
 if(BLAMM_USE_MKL_BATCH)
     find_path(BLAMM_MKL_INCLUDE_DIR mkl.h HINTS "$ENV{MKLROOT}/include" REQUIRED)

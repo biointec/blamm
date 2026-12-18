@@ -20,6 +20,7 @@
 
 #include <iostream>
 #include <thread>
+#include <future>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -39,6 +40,7 @@ void Histogram::printUsage() const
 
         cout << " [options]\n";
         cout << "  -e\t--empirical\tcompute empirical histograms\n";
+        cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
         cout << "  -h\t--help\t\tdisplay help message\n\n";
 
         cout << " [options arg]\n";
@@ -49,17 +51,10 @@ void Histogram::printUsage() const
         cout << " [file_options]\n";
         cout << "  -H\t--histdir\toutput directory for the histogram file(s) [default = .]\n\n";
 
-        cout << " File \"motifs.input\" should contain all motifs\n";
-        cout << "  (see documentation for specification)\n\n";
+        cout << " motifs.input accepts JASPAR (.jaspar) or MEME DNA motifs (.meme).\n\n";
 
-        cout << " File \"sequences.input\" should contain a list of input"
-             << " fasta files in the following format:\n";
-        cout << "   speciesID_1\tspecies1_sequences.fasta\n";
-        cout << "   speciesID_2\tspecies2_sequences.fasta\n";
-        cout << "   speciesID_3\tspecies2_sequences.fasta\n";
-        cout << "   ...\n";
-        cout << " where speciesID_x is a user-defined identifier per species\n";
-        cout << " Refer to the documentation for more information\n\n";
+        cout << " sequences.input accepts FASTA (.fa, .fasta, .fna, .fas, optionally .gz)\n";
+        cout << " or a manifest with a group name and FASTA filename per line.\n\n";
 
         cout << " Example:\n";
         cout << "  blamm hist motifs.input sequences.input\n\n";
@@ -147,43 +142,41 @@ void Histogram::generateEmpiricalHist(const Species& species,
         FastaBatch seqBatch(filenames, maxLength);
 
         // start histogram threads
-        vector<thread> workerThreads(numThreads);
-        for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread(&Histogram::histThread, this,
-                                          cref(motifContainer), ref(seqBatch),
-                                          ref(histContainer));
+        vector<future<void>> workers(numThreads);
+        for (auto& worker : workers)
+                worker = async(launch::async, &Histogram::histThread, this,
+                               cref(motifContainer), ref(seqBatch), ref(histContainer));
 
-        // wait for worker threads to finish
-        for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
+        // Propagate FASTA read errors to the command-line error handler.
+        for (auto& worker : workers)
+                worker.get();
 
         cout << endl;
 }
 
-void Histogram::generateTheoreticalHist(const Species& species,
-                                        const MotifContainer& motifContainer,
+void Histogram::generateTheoreticalHist(const MotifContainer& motifContainer,
                                         vector<ScoreHistogram>& histContainer)
 {
-        for (size_t i = 0; i < motifContainer.size(); i++) {
-                const Motif& m = motifContainer[i];
-                map<float, float> spectrum;     // < score, PDF >
-                array<float, 4> background = species.getNuclProbabilities(settings.pseudocount);
-                m.computeTheoreticalSpectrum(numBins, background, spectrum);
-
-                // Different spectrum scores can map to the same histogram bin.
-                for (const auto& it : spectrum)
-                        histContainer[i].addObservation(it.first, maxLength * it.second);
-        }
+        const auto& background = motifContainer.getBackground();
+        for (size_t i = 0; i < motifContainer.size(); i++)
+                histContainer[i].addTheoretical(motifContainer[i], background, maxLength);
 }
 
-Histogram::Histogram(int argc, char ** argv) : maxLength(10000000), numBins(250),
+Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::defaultLength),
+        numBins(ScoreHistogram::defaultBins),
         numThreads(thread::hardware_concurrency()), empirical(false)
 {
         // check for sufficient arguments
+        if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
+                printUsage();
+                exit(EXIT_SUCCESS);
+        }
         if (argc < 4) {
                 printUsage();
                 exit(EXIT_FAILURE);
         }
 
+        bool useMemeBackground = false;
         // process optional arguments
         for (int i = 2; i < argc-2; i++) {
                 string arg(argv[i]);
@@ -201,6 +194,8 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(10000000), numBins(250)
                         i++;
                 } else if ((arg == "-e") || (arg == "--empirical")) {
                         empirical = true;
+                } else if (arg == "--meme-background") {
+                        useMemeBackground = true;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
                         numThreads = atoi(argv[i+1]);
                         i++;
@@ -217,18 +212,12 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(10000000), numBins(250)
 
         cout << "Welcome to blamm -- histogram module" << endl;
 
-        // A) load the manifest file
-        string manifestFilename(argv[argc-1]);
-        string dictFilename = manifestFilename + ".dict";
-
-        SpeciesContainer speciesContainer;
-        speciesContainer.load(dictFilename);
-
-        // B) Load the motifs
         string motifFilename = string(argv[argc-2]);
 
         MotifContainer motifContainer;
-        motifContainer.load(motifFilename, false);    // no permutations!
+        motifContainer.load(motifFilename, false, useMemeBackground);
+        SpeciesContainer speciesContainer;
+        speciesContainer.prepare(argv[argc-1]);
         cout << "Loaded " << motifContainer.size() << " motifs from disk";
         cout << "\nMaximum motif size: " << motifContainer.getMaxMotifLen() << endl;
 
@@ -241,10 +230,13 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(10000000), numBins(250)
         // C) compute the histograms
         for (auto species : speciesContainer) {
                 cout << "Generating histograms for species: " << species.getName();
-                species.writeNuclProbabilities(settings.pseudocount);
+                if (useMemeBackground)
+                        cout << " (MEME background)\n";
+                else
+                        species.writeNuclProbabilities(settings.pseudocount);
 
                 // compute PWMs and generate the pattern matrix
-                motifContainer.generateMatrix(species.getNuclCounts(), settings.pseudocount);
+                motifContainer.generateMatrix(species, settings.pseudocount);
 
                 // now generate score histograms for each motif
                 vector<ScoreHistogram> histContainer;
@@ -256,12 +248,12 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(10000000), numBins(250)
                 if (empirical)
                         generateEmpiricalHist(species, motifContainer, histContainer);
                 else
-                        generateTheoreticalHist(species, motifContainer, histContainer);
+                        generateTheoreticalHist(motifContainer, histContainer);
 
                 // write all histograms to file
                 for (size_t i = 0; i < histContainer.size(); i++)
                         histContainer[i].writeGNUPlotFile(histdir,
-                                "hist_" + species.getName() + "_" +  motifContainer[i].getName(),
+                                motifContainer.histogramName(species.getName(), motifContainer[i]),
                                 motifContainer[i].getName() + " (" + species.getName() + ")");
         }
 }

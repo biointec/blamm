@@ -29,6 +29,8 @@
 #include <set>
 #include <fstream>
 #include <mutex>
+#include <memory>
+#include <zlib.h>
 
 #include "matrix.h"
 #include "motif.h"
@@ -38,6 +40,7 @@
 // ============================================================================
 
 class FastaBatch;
+class Species;
 
 // ============================================================================
 // SEQUENCE POSITION
@@ -199,7 +202,9 @@ private:
         bool moveToNextFile();
 
         // following variables are modified as side effect of moveToNextFile()
-        std::ifstream _ifs;                     // current input file stream
+        std::unique_ptr<gzFile_s, decltype(&gzclose)> _ifs{nullptr, gzclose};
+        std::array<char, 65536> _lineBuffer;
+        bool _hasHeader = false;
         size_t _currFileIdx;                    // current file index
 
         // following variables are modified as side effect of getNextLine()
@@ -242,9 +247,10 @@ private:
 
         // following variables are modified as side effect of getNextOverlappingBlock()
         SeqBlock _nextBlock;
-        std::mutex m;
+        mutable std::mutex m;
 
         std::vector<std::string> seqFiles;      // sequence files in fasta batch
+        const Species* expected = nullptr;      // full scans check the dictionary
 
 public:
         /**
@@ -258,13 +264,13 @@ public:
                    _totFiltSeqLen(0), _maxFiltSeqLen(maxFiltSeqLen),
                    seqFiles(seqFiles) {}
 
+        explicit FastaBatch(const Species& species);
+
         /**
          * Get the progress in percentage
          * @return Progress in percentage
          */
-        float getProgressPerc() const {
-                return (float)_totFiltSeqLen / (float)_maxFiltSeqLen;
-        }
+        float getProgressPerc() const;
 
         /**
          * Get the sequence names

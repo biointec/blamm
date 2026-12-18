@@ -25,6 +25,7 @@
 #include <sstream>
 
 #include "sequence.h"
+#include "species.h"
 
 using namespace std;
 
@@ -120,21 +121,43 @@ std::ostream& operator<< (std::ostream& os, const SeqBlock& sb)
 // FASTA BATCH HANDLER
 // ============================================================================
 
+FastaBatch::FastaBatch(const Species& species) : FastaBatch(species.getSequenceFilenames())
+{
+        // Read to EOF, including gzip checksums, even if a saved dictionary
+        // underestimates the sequence length.
+        expected = &species;
+}
+
+float FastaBatch::getProgressPerc() const
+{
+        lock_guard<mutex> lock(m);
+        const size_t total = expected ? expected->getTotalSeqLength() : _maxFiltSeqLen;
+        return total ? float(_totFiltSeqLen) / total : 1.0f;
+}
+
 bool FastaBatch::moveToNextFile()
 {
-        // close input stream if necessary
-        if (_ifs.is_open())
-                _ifs.close();
+        if (_ifs) {
+                if (gzclose(_ifs.release()) != Z_OK)
+                        throw runtime_error("Error reading FASTA file: " + seqFiles[_currFileIdx - 1]);
+                if (!_hasHeader)
+                        throw runtime_error("Missing FASTA header in " + seqFiles[_currFileIdx - 1]);
+        }
 
         // return false if no files are left
-        if (_currFileIdx >= seqFiles.size())
+        if (_currFileIdx >= seqFiles.size()) {
+                if (expected && (_seqNames.size() != expected->getSeqNames().size() ||
+                                 _totFiltSeqLen != expected->getTotalSeqLength()))
+                        throw runtime_error("FASTA does not match the saved dictionary. Run blamm dict again.");
                 return false;
+        }
 
-        // open new sequence file
-        _ifs.open(seqFiles[_currFileIdx]);
+        // zlib transparently reads both uncompressed and gzip FASTA files.
+        _ifs.reset(gzopen(seqFiles[_currFileIdx].c_str(), "rb"));
         if (!_ifs)
                 throw runtime_error("Could not open file: " + seqFiles[_currFileIdx]);
-
+        gzbuffer(_ifs.get(), _lineBuffer.size());
+        _hasHeader = false;
         _currFileIdx++;
         return true;
 }
@@ -142,12 +165,28 @@ bool FastaBatch::moveToNextFile()
 bool FastaBatch::getNextLine(std::string& line, SeqPos& seqPos)
 {
         while (true) {
-                // move to the next file if necessary
-                if (!getline(_ifs, line))
+                if (!_ifs && !moveToNextFile())
+                        return false;
+                const auto& filename = seqFiles[_currFileIdx - 1];
+                if (!gzgets(_ifs.get(), _lineBuffer.data(), _lineBuffer.size())) {
+                        int status;
+                        const char* message = gzerror(_ifs.get(), &status);
+                        if (status != Z_OK)
+                                throw runtime_error("Cannot read FASTA file " + filename + ": " + message);
                         if (!moveToNextFile())
                                 return false;
+                        continue;
+                }
 
-                // getline removes '\n' but leaves '\r' in CRLF input.
+                // Sequence chunks are contiguous in SeqBlock, even for an
+                // unwrapped chromosome. Keep a long header together.
+                line.assign(_lineBuffer.data());
+                if (!line.empty() && line.front() == '>') {
+                        while (line.back() != '\n' && gzgets(_ifs.get(), _lineBuffer.data(), _lineBuffer.size()))
+                                line.append(_lineBuffer.data());
+                }
+                if (!line.empty() && line.back() == '\n')
+                        line.pop_back();
                 if (!line.empty() && line.back() == '\r')
                         line.pop_back();
 
@@ -161,17 +200,21 @@ bool FastaBatch::getNextLine(std::string& line, SeqPos& seqPos)
                         istringstream iss(line.substr(1));
                         string seqName;
                         iss >> seqName;
+                        if (seqName.empty())
+                                throw runtime_error("Empty FASTA identifier in " + filename);
+                        if (expected && (_seqNames.size() >= expected->getSeqNames().size() ||
+                                         seqName != expected->getSeqNames()[_seqNames.size()]))
+                                throw runtime_error("FASTA identifiers in " + filename +
+                                                    " do not match the dictionary. Run blamm dict again.");
+                        _hasHeader = true;
                         _seqNames.push_back(seqName);
                         continue;
                 }
 
-                // at this point we have a non-empty sequence line
+                if (!_hasHeader)
+                        throw runtime_error("Missing FASTA header in " + filename);
                 break;
         }
-
-        // check for fasta format
-        if (_seqNames.empty())
-                throw runtime_error("Input file does not appear to be in fasta format\n");
 
         // set the sequence position
         seqPos = SeqPos(_seqNames.size() - 1, _currSeqLen);
@@ -221,7 +264,7 @@ bool FastaBatch::appendNextBlock(SeqBlock& block, size_t maxSize)
 {
         bool retVal = false;
         // reduce maxSize in order not to exceed to total maximum filtered content size
-        maxSize = min<size_t>(maxSize, _maxFiltSeqLen - _totFiltSeqLen + block.size());
+        maxSize = min(maxSize, _maxFiltSeqLen - _totFiltSeqLen + block.size());
 
         while (block.size() < maxSize) {
                 // get more sequence data if necessary
