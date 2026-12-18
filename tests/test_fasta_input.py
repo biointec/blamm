@@ -151,6 +151,14 @@ class FastaInputTest(unittest.TestCase):
                 self.assertIn("Number of threads", result.stderr)
         self.assertFalse(list(self.root.glob("hist_*")))
 
+    def test_embedded_nul_is_rejected(self):
+        for data in (b">x\nA\0TTT\nC\n", b">x " + b"a" * 70000 + b"\0\nAC\n"):
+            for name in ("nul.fa", "nul.fa.gz"):
+                (self.root / name).write_bytes(gzip.compress(data) if name.endswith(".gz") else data)
+                result = self.blamm("scan", "motifs.jaspar", name, success=False)
+                self.assertIn("NUL", result.stderr)
+                self.assertIn(name, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

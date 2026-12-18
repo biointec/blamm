@@ -204,7 +204,11 @@ private:
         // following variables are modified as side effect of moveToNextFile()
         std::unique_ptr<gzFile_s, decltype(&gzclose)> _ifs{nullptr, gzclose};
         std::array<char, 65536> _lineBuffer;
+        size_t _cursor = 0, _available = 0;
         bool _hasHeader = false;
+
+        // Return a sequence chunk or a complete FASTA header.
+        bool readChunk(std::string& line);
         size_t _currFileIdx;                    // current file index
 
         // following variables are modified as side effect of getNextLine()
