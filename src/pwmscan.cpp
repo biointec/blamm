@@ -32,6 +32,11 @@
 #include <cstdlib>
 #include <exception>
 #include <cctype>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "pwmscan.h"
 #include "sequence.h"
@@ -68,7 +73,9 @@ void PWMScan::printUsage() const
 
         cout << " [file_options]\n";
         cout << "  -H\t--histdir\tdirectory where the histogram file(s) are stored [default = .]\n";
-        cout << "  -o\t--output\toutput filename (.bed selects BED6, otherwise GFF3) [default = occurrences.gff3]\n";
+        cout << "  -o\t--output\tfilename or - for stdout [default = occurrences.gff3]\n";
+        cout << "      \t\t\t.bed and .bed.gz select BED6, otherwise GFF3\n";
+        cout << "  -z\t--gzip\t\tcompress output with gzip (automatic for .gz)\n";
         cout << "  -f\t--format\tbed or gff3 (overrides filename)\n\n";
 
         cout << " File \"motifs.input\" should contain the motifs in Jaspar format\n";
@@ -91,9 +98,16 @@ void PWMScan::printUsage() const
 void PWMScan::selectOutputFormat(string format)
 {
         const bool infer = format.empty();
-        const auto dot = outputFilename.find_last_of('.');
+        string name = outputFilename;
+        for (char& c : name)
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        if (name.size() >= 3 && name.compare(name.size() - 3, 3, ".gz") == 0) {
+                gzipOutput = true;
+                name.resize(name.size() - 3);
+        }
+        const auto dot = name.find_last_of('.');
         if (infer && dot != string::npos)
-                format = outputFilename.substr(dot + 1);
+                format = name.substr(dot + 1);
         for (char& c : format)
                 c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
 
@@ -102,8 +116,50 @@ void PWMScan::selectOutputFormat(string format)
         else if (!infer && format != "gff" && format != "gff3")
                 throw runtime_error("Unknown output format '" + format + "'. Choose bed or gff3.");
 
-        if (outputFilename.empty())
+        if (outputFilename.empty()) {
                 outputFilename = outputFormat == OutputFormat::Bed ? "occurrences.bed" : "occurrences.gff3";
+                if (gzipOutput)
+                        outputFilename += ".gz";
+        }
+}
+
+void PWMScan::openOutput()
+{
+        // Use zlib's transparent mode for plain text and fast compression for gzip.
+        const char* mode = gzipOutput ? "wb1" : "wbT";
+        if (outputFilename == "-") {
+                // gzclose owns the descriptor. Keep the original stdout open.
+#ifdef _WIN32
+                const int fd = _dup(_fileno(stdout));
+#else
+                const int fd = dup(STDOUT_FILENO);
+#endif
+                if (fd < 0)
+                        throw runtime_error("Cannot duplicate stdout.");
+                output.reset(gzdopen(fd, mode));
+                if (!output) {
+#ifdef _WIN32
+                        _close(fd);
+#else
+                        close(fd);
+#endif
+                        throw runtime_error("Cannot open stdout.");
+                }
+        } else {
+                output.reset(gzopen(outputFilename.c_str(), mode));
+                if (!output)
+                        throw runtime_error("Cannot open output file: " + outputFilename);
+        }
+        if (outputFormat == OutputFormat::Gff3)
+                writeOutput("##gff-version 3\n");
+}
+
+void PWMScan::writeOutput(const string& data)
+{
+        // Worker threads serialize writes under myMutex. Report errors on
+        // the main thread once the workers have joined.
+        if (!outputFailed && !data.empty())
+                outputFailed = gzfwrite(data.data(), 1, data.size(), output.get()) != data.size();
 }
 
 // GFF3 uses different escaping rules for column 1 and attribute values.
@@ -198,10 +254,10 @@ void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
                 }
         }
 
-        // dump the string to disk under mutex protection
+        const string data = oss.str();
         lock_guard<mutex> lock(myMutex);
         totMatches += occurrences.size();
-        os << oss.str();
+        writeOutput(data);
 }
 
 float PWMScan::getMatrixThreshold(const Motif& motif) const
@@ -609,10 +665,12 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         numThreads(thread::hardware_concurrency()), revCompl(false)
 {
         // check for sufficient arguments
-        if (argc < 4) {
+        if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
                 printUsage();
-                exit(EXIT_FAILURE);
+                exit(EXIT_SUCCESS);
         }
+        if (argc < 4)
+                throw runtime_error("Expected motifs and sequences. Run 'blamm scan --help' for usage.");
 
         string format;
         // process optional arguments
@@ -626,6 +684,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         revCompl = true;
                 } else if (arg == "--pvalues") {
                         reportPvalues = true;
+                } else if (arg == "-z" || arg == "--gzip") {
+                        gzipOutput = true;
                 } else if ((arg == "-s") || (arg == "--simple")) {
                         simpleMode = true;
                 } else if ((arg == "-c") || (arg == "--cuda")) {
@@ -667,12 +727,16 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         format = argv[i+1];
                         i++;
                 } else {
-                        printUsage();
-                        exit(EXIT_FAILURE);
+                        throw runtime_error("Unknown or incomplete scan option: " + arg +
+                                            ". Run 'blamm scan --help' for usage.");
                 }
         }
 
         selectOutputFormat(format);
+        // All modules use cout for diagnostics, including the final message
+        // in main(). Reserve the stdout descriptor for matches in pipe mode.
+        if (outputFilename == "-")
+                cout.rdbuf(cerr.rdbuf());
         if (reportPvalues && outputFormat != OutputFormat::Gff3)
                 throw runtime_error("Per-hit p-values require GFF3 output. Use -f gff3.");
 
@@ -793,12 +857,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 throw runtime_error("Cannot open output file: PWMthresholds.txt");
         ofsCutoff.precision(numeric_limits<float>::max_digits10);
 
-        // open the occurrences output file
-        os.open(outputFilename.c_str());
-        if (!os)
-                throw runtime_error("Cannot open output file: " + outputFilename);
-        if (outputFormat == OutputFormat::Gff3)
-                os << "##gff-version 3\n";
+        openOutput();
+        const string destination = outputFilename == "-" ? "stdout" : outputFilename;
 
         size_t speciesID = 0;
         for (auto species : speciesContainer) {
@@ -874,18 +934,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 }
 
                 // All scan and output workers have joined before checking the stream.
-                if (!os)
-                        throw runtime_error("Cannot write output file: " + outputFilename);
+                if (outputFailed)
+                        throw runtime_error("Cannot write output file: " + destination);
         }
 
         // Closing flushes buffered data and can also fail.
-        os.close();
-        if (!os)
-                throw runtime_error("Cannot finish writing output file: " + outputFilename);
+        if (gzclose(output.release()) != Z_OK)
+                throw runtime_error("Cannot finish writing output file: " + destination);
 
         ofsCutoff.close();
         if (!ofsCutoff)
                 throw runtime_error("Cannot finish writing output file: PWMthresholds.txt");
 
-        cout << "\nWrote " << totMatches << " matches to " << outputFilename << ".\n";
+        cout << "\nWrote " << totMatches << " matches to " << destination << ".\n";
 }

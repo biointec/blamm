@@ -10,6 +10,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Threads REQUIRED)
+find_package(ZLIB 1.2.9 REQUIRED)
 include(cmake/BLAS.cmake)
 include(cmake/CUDA.cmake)
 
@@ -26,7 +27,7 @@ target_compile_definitions(blamm PRIVATE
     BLAMM_MINOR_VERSION=${PROJECT_VERSION_MINOR}
     BLAMM_PATCH_LEVEL=${PROJECT_VERSION_PATCH})
 target_include_directories(blamm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(blamm PRIVATE BLAS::BLAS Threads::Threads)
+target_link_libraries(blamm PRIVATE BLAS::BLAS Threads::Threads ZLIB::ZLIB)
 target_compile_options(blamm PRIVATE
     "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra>"
     "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>")

@@ -22,7 +22,9 @@
 #define PWMSCAN_H
 
 #include <array>
+#include <memory>
 #include <vector>
+#include <zlib.h>
 
 #include "matrix.h"
 #include "motif.h"
@@ -111,8 +113,9 @@ private:
         struct ScoreRange { double min, max; };
         std::vector<ScoreRange> bedScoreRanges;
         std::string outputFilename;     // occurrences filename
-        std::ofstream os;               // output stream
-        std::vector<MotifOccurrence> buffer;    // temporary buffer
+        bool gzipOutput = false;
+        std::unique_ptr<gzFile_s, decltype(&gzclose)> output{nullptr, gzclose};
+        bool outputFailed = false;      // checked after joining the workers
 
         bool absThSpecified;            // absolute PWM threshold specified
         float absThreshold;             // asbolute PWM threshold
@@ -141,6 +144,8 @@ private:
         void printUsage() const;
 
         void selectOutputFormat(std::string format);
+        void openOutput();
+        void writeOutput(const std::string& data);
         void checkOutputNames();
         void appendOccurrence(std::vector<MotifOccurrence>& occurrences, size_t motifID,
                               size_t speciesID, const SeqPos& pos, float score,
@@ -152,13 +157,13 @@ private:
         float getMatrixThreshold(const Motif& motif) const;
 
         /**
-         * Write the occurrences to disk
+         * Write the occurrences to the selected destination
          * @param occurrences Occurrences to write (const-ref)
          */
         void writeOccToDisk(const std::vector<MotifOccurrence>& occurrences);
 
         /**
-         * Write the occurrences to disk
+         * Write the occurrences to the selected destination
          * @param occurrences Occurrences to write (COPY)
          */
         void writeOccToDiskCopy(const std::vector<MotifOccurrence> occurrences) {
