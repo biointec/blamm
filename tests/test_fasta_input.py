@@ -1,0 +1,133 @@
+"""Direct FASTA, gzip and in-memory preprocessing for scan, hist and dict."""
+
+import gzip
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
+FASTA = b">first description\r\nAAC\r\nGTacgtaNNacgt\r\n>second\r\nACGTaaaacgAC"
+
+
+class FastaInputTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = pathlib.Path(temp.name)
+        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 3\n")
+        (self.root / "motifs.jaspar").write_text(
+            ">one\nA [ 4 1 ]\nC [ 3 2 ]\nG [ 2 3 ]\nT [ 1 4 ]\n"
+            ">two\nA [ 100 0 0 ]\nC [ 0 100 0 ]\nG [ 0 0 100 ]\nT [ 0 0 0 ]\n"
+        )
+        (self.root / "genome.fa").write_bytes(FASTA)
+        (self.root / "seq.mf").write_text("genome genome.fa\n")
+        (self.root / "saved").mkdir()
+
+    def blamm(self, *args, success=True):
+        result = subprocess.run([str(BINARY), *args], cwd=self.root, capture_output=True,
+                                text=True, timeout=30)
+        self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+        return result
+
+    def scan(self, source, *args):
+        result = self.blamm("scan", "-t", "2", "-rc", "-o", "-", "--pvalues",
+                            *args, "motifs.jaspar", source)
+        rows = result.stdout.splitlines()
+        self.assertEqual(rows.pop(0), "##gff-version 3")
+        return sorted(rows), (self.root / "PWMthresholds.txt").read_text()
+
+    def test_single_command_matches_preprocessed_manifest(self):
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "-H", "saved", "motifs.jaspar", "seq.mf")
+        for flags in [("-pt", "0.3"), ("-rt", "0"), ("-s", "-at", "0")]:
+            expected = self.scan("seq.mf", "-H", "saved", *flags)
+            self.assertTrue(expected[0])
+            for suffix in [".fa", ".fasta", ".fa.gz", ".FASTA.GZ", ".fna.gz"]:
+                source = "genome" + suffix
+                data = gzip.compress(FASTA) if suffix.lower().endswith(".gz") else FASTA
+                (self.root / source).write_bytes(data)
+                with self.subTest(source=source, flags=flags):
+                    self.assertEqual(self.scan(source, *flags), expected)
+                    self.assertFalse((self.root / (source + ".dict")).exists())
+        self.assertFalse(list(self.root.glob("hist_*")))
+
+    def test_saved_dictionary_and_partial_histograms(self):
+        source = "genome v1.fa.gz"
+        (self.root / source).write_bytes(gzip.compress(FASTA))
+        self.blamm("hist", "-e", "-b", "3", "-t", "2", "-H", "saved", "motifs.jaspar", source)
+        self.assertFalse((self.root / (source + ".dict")).exists())
+        theoretical = self.scan(source, "-pt", "0.3")
+        empirical = self.scan(source, "-pt", "0.3", "-H", "saved")
+        self.assertNotEqual(empirical[1], theoretical[1])
+        self.blamm("dict", source)
+        self.assertIn("SPECIES\tgenome_v1\n", (self.root / (source + ".dict")).read_text())
+        self.assertEqual(self.scan(source, "-pt", "0.3", "-H", "saved"), empirical)
+        path = self.root / "saved/hist_genome_v1_two.dat"
+        path.unlink()
+        mixed = self.scan(source, "-pt", "0.3", "-H", "saved")
+        expected = [line for name, result in [("one", empirical), ("two", theoretical)]
+                    for line in result[1].splitlines() if line.split("\t")[1] == name]
+        self.assertEqual(sorted(mixed[1].splitlines()), sorted(expected))
+        self.assertFalse(path.exists())
+        path.write_text("invalid histogram\n")
+        result = self.blamm("scan", "-pt", "0.3", "-H", "saved", "motifs.jaspar", source, success=False)
+        self.assertIn("hist_genome_v1_two.dat", result.stderr)
+
+    def test_require_precomputed_and_refresh_after_input_changes(self):
+        source = "genome.fa"
+        args = ("scan", "--require-precomputed", "-pt", "0.3", "motifs.jaspar", source)
+        self.assertIn(source + ".dict", self.blamm(*args, success=False).stderr)
+        self.blamm("dict", source)
+        self.assertIn("Missing histogram", self.blamm(*args, success=False).stderr)
+        self.blamm("hist", "motifs.jaspar", source)
+        self.blamm(*args)
+        path = self.root / source
+        path.write_bytes(b">new\nACGT\n")
+        os.utime(self.root / (source + ".dict"), (1, 1))
+        self.assertIn("outdated dictionary", self.blamm(*args, success=False).stderr)
+        rows, _ = self.scan(source, "-rt", "0")
+        self.assertTrue(rows)
+        self.assertTrue(all(row.startswith("new\t") for row in rows))
+
+    def test_mixed_manifest_and_multiple_gzip_members(self):
+        data = b">third\nACGT"
+        (self.root / "third.fa.gz").write_bytes(gzip.compress(data[:-2]) + gzip.compress(data[-2:]))
+        (self.root / "seq.mf").write_text("genome genome.fa\ngenome third.fa.gz\n")
+        direct = self.scan("seq.mf", "-pt", "0.3")
+        self.assertFalse((self.root / "seq.mf.dict").exists())
+        (self.root / "genome.fasta").write_bytes(FASTA + b"\n" + data)
+        self.assertEqual(direct, self.scan("genome.fasta", "-pt", "0.3"))
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "motifs.jaspar", "seq.mf")
+        self.assertEqual(direct, self.scan("seq.mf", "-pt", "0.3"))
+
+    def test_long_lines_and_cross_buffer_matches(self):
+        data = b">chr1 " + b"A" * 70000 + b"\n" + b"T" * 65534 + b"ACG"
+        (self.root / "long.fa.gz").write_bytes(gzip.compress(data))
+        (self.root / "settings.cnf").write_text("MATRIX_S_W 100\nMATRIX_S_H 10\n")
+        rows, _ = self.scan("long.fa.gz", "-rt", "1")
+        self.assertTrue(any("\t65535\t65537\t" in row and "Name=two;" in row for row in rows))
+
+    def test_bad_fasta_and_truncated_stream(self):
+        source = "broken.fa.gz"
+        path = self.root / source
+        for data in [gzip.compress(b"ACGT"), gzip.compress(b">\nACGT"), gzip.compress(FASTA)[:-5]]:
+            path.write_bytes(data)
+            result = self.blamm("scan", "motifs.jaspar", source, success=False)
+            self.assertIn(source, result.stderr)
+        path.write_bytes(gzip.compress(FASTA))
+        self.blamm("dict", source)
+        path.write_bytes(gzip.compress(FASTA)[:-5])
+        os.utime(path, (1, 1))  # Force use of the dictionary and read failure in a worker.
+        for mode in [(), ("-s",)]:
+            result = self.blamm("scan", *mode, "-t", "2", "motifs.jaspar", source, success=False)
+            self.assertIn(source, result.stderr)
+            self.assertNotIn("Wrote ", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

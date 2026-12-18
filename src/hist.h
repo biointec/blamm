@@ -59,8 +59,7 @@ private:
                                    const MotifContainer& MotifContainer,
                                    std::vector<ScoreHistogram>& histContainer);
 
-        void generateTheoreticalHist(const Species& species,
-                                     const MotifContainer& MotifContainer,
+        void generateTheoreticalHist(const MotifContainer& MotifContainer,
                                      std::vector<ScoreHistogram>& histContainer);
 
         Settings settings;      // settings object

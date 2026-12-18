@@ -63,7 +63,9 @@ void PWMScan::printUsage() const
         cout << "  -s\t--simple\tenable simple (slower) scan algorithm\n";
         cout << "  -c\t--cuda\t\tenable the CUDA scan algorithm\n";
         cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n";
-        cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n\n";
+        cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n";
+        cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
+        cout << "      \t--require-precomputed\tuse only saved dictionaries and histograms\n\n";
 
         cout << " [options arg]\n";
         cout << "  -at\t--absthreshold\tset the minimal absolute score for a motif occurrence\n";
@@ -78,19 +80,13 @@ void PWMScan::printUsage() const
         cout << "  -z\t--gzip\t\tcompress output with gzip (automatic for .gz)\n";
         cout << "  -f\t--format\tbed or gff3 (overrides filename)\n\n";
 
-        cout << " File \"motifs.input\" should contain the motifs in Jaspar format\n";
-        cout << "  (see documentation for specification)\n\n";
+        cout << " motifs.input accepts JASPAR (.jaspar) or MEME DNA motifs (.meme).\n\n";
 
-        cout << " File \"sequences.input\" should contain a list of input fasta files in the following format:\n";
-        cout << "   speciesID_1\tspecies1_sequences.fasta\n";
-        cout << "   speciesID_2\tspecies2_sequences.fasta\n";
-        cout << "   speciesID_3\tspecies2_sequences.fasta\n";
-        cout << "   ...\n";
-        cout << " where speciesID_x is a user-defined identifier per species\n";
-        cout << " Refer to the documentation for more information\n\n";
+        cout << " sequences.input accepts FASTA (.fa, .fasta, .fna, .fas, optionally .gz)\n";
+        cout << " or a manifest with a group name and FASTA filename per line.\n\n";
 
         cout << " Example:\n";
-        cout << "  blamm scan -rc -o matches.bed motifs.jaspar sequences.mf\n\n";
+        cout << "  blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar genome.fa.gz\n\n";
 
         cout << "Report bugs to Jan Fostier <jan.fostier@ugent.be>\n";
 }
@@ -385,15 +381,16 @@ void PWMScan::scanThreadNaive(size_t speciesID,
 
 void PWMScan::scanPWMNaive(size_t speciesID, FastaBatch& seqBatch)
 {
-        // start histogram threads
+        // start scan threads
         ProgressIndicator progInd;
-        vector<thread> workerThreads(numThreads);
-        for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread(&PWMScan::scanThreadNaive, this,
-                                          speciesID, ref(progInd), ref(seqBatch));
+        vector<future<void>> workers(numThreads);
+        for (auto& worker : workers)
+                worker = async(launch::async, &PWMScan::scanThreadNaive, this,
+                               speciesID, ref(progInd), ref(seqBatch));
 
-        // wait for worker threads to finish
-        for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
+        // Propagate FASTA read errors to the command-line error handler.
+        for (auto& worker : workers)
+                worker.get();
 
         progInd.finalize();
 }
@@ -460,13 +457,14 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
 {
         // start scan threads
         ProgressIndicator progInd;
-        vector<thread> workerThreads(numThreads);
-        for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread(&PWMScan::scanThreadBLAS, this,
-                                          speciesID, ref(progInd), ref(seqBatch));
+        vector<future<void>> workers(numThreads);
+        for (auto& worker : workers)
+                worker = async(launch::async, &PWMScan::scanThreadBLAS, this,
+                               speciesID, ref(progInd), ref(seqBatch));
 
-        // wait for worker threads to finish
-        for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
+        // Propagate FASTA read errors to the command-line error handler.
+        for (auto& worker : workers)
+                worker.get();
 
         progInd.finalize();
 }
@@ -673,6 +671,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 throw runtime_error("Expected motifs and sequences. Run 'blamm scan --help' for usage.");
 
         string format;
+        bool requirePrecomputed = false;
+        bool useMemeBackground = false;
         // process optional arguments
         for (int i = 2; i < argc-2; i++) {
                 string arg(argv[i]);
@@ -684,6 +684,10 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         revCompl = true;
                 } else if (arg == "--pvalues") {
                         reportPvalues = true;
+                } else if (arg == "--require-precomputed") {
+                        requirePrecomputed = true;
+                } else if (arg == "--meme-background") {
+                        useMemeBackground = true;
                 } else if (arg == "-z" || arg == "--gzip") {
                         gzipOutput = true;
                 } else if ((arg == "-s") || (arg == "--simple")) {
@@ -760,14 +764,11 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         settings.printSettings();
 
-        // A) load the manifest file
-        string manifestFilename(argv[argc-1]);
-        string dictFilename = manifestFilename + ".dict";
-        speciesContainer.load(dictFilename);
-
-        // B) load the motifs
+        // Validate motifs before making a potentially expensive pass over the genome.
         string motifFilename = string(argv[argc-2]);
-        motifContainer.load(motifFilename, true);
+        motifContainer.load(motifFilename, true, useMemeBackground);
+        using DictionaryMode = SpeciesContainer::DictionaryMode;
+        speciesContainer.prepare(argv[argc-1], requirePrecomputed ? DictionaryMode::Require : DictionaryMode::Auto);
         cout << "Loaded " << motifContainer.size() << " motifs from disk\n";
         cout << "Maximum motif size: " << motifContainer.getMaxMotifLen() << endl;
 
@@ -863,11 +864,13 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         size_t speciesID = 0;
         for (auto species : speciesContainer) {
                 cout << "Scanning species: " << species.getName();
-                species.writeNuclProbabilities(settings.pseudocount);
+                if (useMemeBackground)
+                        cout << " (MEME background)\n";
+                else
+                        species.writeNuclProbabilities(settings.pseudocount);
 
                 // compute PWMs and generate the pattern matrix
-                motifContainer.generateMatrix(species.getNuclCounts(), settings.pseudocount,
-                                               maxScoreOnly);
+                motifContainer.generateMatrix(species, settings.pseudocount, maxScoreOnly);
 
                 //motifContainer.writePossumFile("jaspar.possum");
 
@@ -886,12 +889,38 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 motif.setThreshold(threshold);
                         }
                 } else if (pvalueSpecified) {
+                        // hist computes one distribution per forward motif.
+                        // Reuse it for the reverse complement and permutations.
+                        const auto& background = motifContainer.getBackground();
+                        map<string, float> cutoffs;
+                        size_t computed = 0;
                         for (auto& motif : motifContainer) {
-                                ScoreHistogram hist;
-                                hist.loadHistogram(histdir, "hist_" + species.getName() + "_" +  motif.getBaseName());
-                                motif.setThreshold(allScores ? motif.getMinScore() :
-                                                   hist.getScoreCutoff(pvalue));
+                                if (allScores || pvalue == 0.0f) {
+                                        motif.setThreshold(allScores ? motif.getMinScore() :
+                                                           numeric_limits<float>::infinity());
+                                        continue;
+                                }
+                                const string filename = motifContainer.histogramName(species.getName(), motif);
+                                auto entry = cutoffs.emplace(filename, 0.0f);
+                                if (entry.second) {
+                                        ScoreHistogram hist;
+                                        if (hist.loadHistogram(histdir, filename)) {
+                                                entry.first->second = hist.getScoreCutoff(pvalue);
+                                        } else {
+                                                if (requirePrecomputed)
+                                                        throw runtime_error("Missing histogram: " + histdir + filename +
+                                                                            ".dat. Run blamm hist first.");
+                                                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(),
+                                                                           ScoreHistogram::defaultBins);
+                                                theoretical.addTheoretical(motif, background);
+                                                entry.first->second = theoretical.getScoreCutoff(pvalue);
+                                                ++computed;
+                                        }
+                                }
+                                motif.setThreshold(entry.first->second);
                         }
+                        if (computed)
+                                cout << "Computed " << computed << " missing theoretical histogram(s) in memory.\n";
                 }
 
                 // Prepare immutable output metadata before starting this group's workers.
@@ -899,7 +928,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         pvalueTables.clear();
                         pvalueTables.reserve(motifContainer.size());
                         for (const auto& motif : motifContainer)
-                                pvalueTables.emplace_back(motif, species.getNuclCounts(), settings.pseudocount);
+                                pvalueTables.emplace_back(motif, motifContainer.getPreciseBackground(), settings.pseudocount);
                 }
                 if (outputFormat == OutputFormat::Gff3) {
                         gffSeqNames.clear();
@@ -919,8 +948,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 if (!ofsCutoff)
                         throw runtime_error("Cannot write output file: PWMthresholds.txt");
 
-                vector<string> filenames = species.getSequenceFilenames();
-                FastaBatch seqBatch(filenames, species.getTotalSeqLength());
+                FastaBatch seqBatch(species);
 
                 // scan the sequences for PWM occurrences
                 if (simpleMode) {

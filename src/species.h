@@ -129,7 +129,7 @@ public:
          * Load object from disk
          * @param ifs Opened and valid input filestream
          */
-        void load(std::ifstream& ifs);
+        void load(std::ifstream& ifs, const std::string& directFasta = "");
 };
 
 // ============================================================================
@@ -146,6 +146,9 @@ public:
          * Default constructor
          */
         SpeciesContainer() {};
+
+        enum class DictionaryMode { Auto, Rebuild, Require };
+        void prepare(const std::string& input, DictionaryMode mode = DictionaryMode::Auto);
 
         /**
          * Add a < species name, sequence file > to the container
@@ -170,7 +173,7 @@ public:
          * Load object from disk
          * @param filename Dictionary input filename
          */
-        void load(const std::string& filename);
+        void load(const std::string& filename, const std::string& directFasta = "");
 
         /**
          * Get a species by identifier

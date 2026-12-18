@@ -11,6 +11,8 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Added
 
+- MEME DNA motif input for `scan` and `hist`. Use `--meme-background` to score matches and calculate probabilities using the frequencies in the motif file.
+- Direct FASTA and gzip-compressed FASTA input for `scan`, `dict` and `hist`. Scans compute missing dictionaries and theoretical score histograms in memory, so a single command can scan a genome.
 - Scan output to stdout with `-o -` and gzip compression with `-z` or a `.gz` filename. Both options work with GFF3 and BED6.
 - Optional per-hit p-values in GFF3 output with `blamm scan --pvalues`.
 - BED6 output with zero-based, half-open coordinates and scores scaled to 0–1000. Use `-o matches.bed` or `--format bed`.
@@ -21,6 +23,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Changed
 
+- BLAMM now limits OpenBLAS and Intel oneMKL to one thread per call so `-t` controls CPU parallelism without shell configuration.
 - Building BLAMM requires zlib 1.2.9 or newer.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.

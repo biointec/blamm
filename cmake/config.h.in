@@ -2,5 +2,8 @@
 #define BLAMM_CONFIG_H
 
 #define BLAMM_SGEMM_SYMBOL @BLAMM_SGEMM_SYMBOL@
+#cmakedefine BLAMM_OPENBLAS_THREADS
+#cmakedefine BLAMM_MKL_THREADS
+#cmakedefine BLAMM_MKL_DOMAIN_THREADS
 
 #endif

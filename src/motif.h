@@ -33,6 +33,9 @@
 // SCORE HISTOGRAM
 // ============================================================================
 
+class Motif;
+class Species;
+
 class ScoreHistogram
 {
 private:
@@ -43,6 +46,12 @@ private:
         float width;            // width of a bin
 
 public:
+        static constexpr size_t defaultBins = 250;
+        static constexpr size_t defaultLength = 10000000;
+
+        void addTheoretical(const Motif& motif, const std::array<float, 4>& background,
+                            size_t length = defaultLength);
+
         /**
          * Default constructor
          */
@@ -138,11 +147,11 @@ public:
                               const std::string& label) const;
 
         /**
-         * Load a histogram from disk
+         * Load a histogram from disk. Return false only for missing files.
          * @param dir Output directory (must end by '/')
          * @param baseFilename Base filename (.dat will be added)
          */
-        void loadHistogram(const std::string& dir,
+        bool loadHistogram(const std::string& dir,
                            const std::string& baseFilename);
 };
 
@@ -153,7 +162,7 @@ public:
 class Motif {
 private:
         std::string name;                               // name of the motif
-        std::vector<std::array<size_t, 4> > PFM;        // position frequency matrix
+        std::vector<std::array<double, 4>> PFM;        // counts, including fractional MEME site counts
         std::vector<std::array<float, 4> > PPM;         // position probability matrix
         std::vector<std::array<float, 4> > PWM;         // position weight matrix
         float threshold;                                // occurrence threshold cutoff
@@ -205,16 +214,14 @@ public:
          * @param c counts of the character to add
          */
         void addCharacter(const std::array<size_t, 4>& c) {
-                PFM.push_back(c);
+                PFM.push_back({double(c[0]), double(c[1]), double(c[2]), double(c[3])});
         }
 
-        /**
-         * Convert a PFM into a PWM given background nucleotide counts
-         * @param bgCounts Background nucleotide counts (ACTG)
-         * @param pseudoCounts Pseudo counts for both the motif PFM and bgCounts
-         */
-        void PFM2PWM(const std::array<size_t, 4>& bgCounts,
-                     float pseudoCounts);
+        void addFrequencies(const std::array<double, 4>& counts) {
+                PFM.push_back(counts);
+        }
+
+        void PFM2PWM(std::array<float, 4> background, float pseudoCount);
 
         /**
          * Get the size (= length) of a motif
@@ -228,7 +235,7 @@ public:
          * Get the observation count in the PFM
          * @return The observation count
          */
-        size_t getCount() const {
+        double getCount() const {
                 if (PFM.empty())
                         return 0;
                 return PFM[0][0] + PFM[0][1] + PFM[0][2] + PFM[0][3];
@@ -246,7 +253,7 @@ public:
          * Get the position frequency matrix
          * @return the position frequency matrix
          */
-        std::vector<std::array<size_t, 4> > getPFM() const {
+        const std::vector<std::array<double, 4>>& getPFM() const {
                 return PFM;
         }
 
@@ -421,6 +428,13 @@ private:
         Matrix P;                               // pattern matrix
         std::vector<MatrixTile> matrixTiles;    // block structor of P
         std::vector<size_t> col2MotifID;        // motif ID at column j in P
+        bool memeFormat = false;
+        bool useMemeBackground = false;
+        std::array<double, 4> memeBackground = {};
+        std::array<float, 4> background = {};
+        std::array<double, 4> preciseBackground = {};
+
+        void loadMemeMotifs(const std::string& filename, std::vector<Motif>& motifs);
 
 public:
         /**
@@ -433,7 +447,12 @@ public:
          * @param filename Filename of the motif input file
          * @param loadPermutations Also load the random permutations
          */
-        void load(const std::string& filename, bool loadPermutations);
+        void load(const std::string& filename, bool loadPermutations, bool useFileBackground = false);
+
+        // The current group's probabilities, set by generateMatrix.
+        const std::array<float, 4>& getBackground() const { return background; }
+        const std::array<double, 4>& getPreciseBackground() const { return preciseBackground; }
+        std::string histogramName(const std::string& group, const Motif& motif) const;
 
         /**
          * Load cluster-buster motifs from disk
@@ -458,11 +477,11 @@ public:
 
         /**
          * Fill in the elements of matrix P
-         * @param bgCounts Background nucleotide counts (ACTG)
+         * @param species Sequence group supplying the default background
          * @param pseudoCount Pseudo counts for both the motif PFM and bgCounts
          * @param maxScoreOnly Encode maximal weights as 0 and other weights as -1
          */
-        void generateMatrix(const std::array<size_t, 4>& bgCounts,
+        void generateMatrix(const Species& species,
                             float pseudoCount, bool maxScoreOnly = false);
 
         /**
@@ -569,7 +588,7 @@ class PvalueTable {
         bool buildExactTail(const std::array<double, 4>& prob);
 
 public:
-        PvalueTable(const Motif& motif, const std::array<size_t, 4>& counts, double pseudocount);
+        PvalueTable(const Motif& motif, const std::array<double, 4>& prob, double pseudocount);
         unsigned int index(const char* window) const;
         double probability(unsigned int index) const { return cumulative[index]; }
 };

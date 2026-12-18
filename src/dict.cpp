@@ -19,7 +19,6 @@
  ***************************************************************************/
 
 #include <iostream>
-#include <sstream>
 
 #include "dict.h"
 #include "sequence.h"
@@ -36,13 +35,8 @@ void Dictionary::printUsage() const
         cout << " [options]\n";
         cout << "  -h\t--help\t\tdisplay help message\n\n";
 
-        cout << " File \"sequences.input\" contains a list of input"
-             << " fasta files in the following format:\n";
-        cout << "   speciesID_1\tspecies1_sequences.fasta\n";
-        cout << "   speciesID_2\tspecies2_sequences.fasta\n";
-        cout << "   speciesID_3\tspecies2_sequences.fasta\n";
-        cout << "   ...\n";
-        cout << " where speciesID_x is a user-defined identifier per species\n\n";
+        cout << " sequences.input accepts FASTA (.fa, .fasta, .fna, .fas, optionally .gz)\n";
+        cout << " or a manifest with a group name and FASTA filename per line.\n\n";
 
         cout << " Example:\n";
         cout << "  blamm dict sequences.input\n\n";
@@ -53,6 +47,10 @@ void Dictionary::printUsage() const
 Dictionary::Dictionary(int argc, char ** argv)
 {
         // check for sufficient arguments
+        if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
+                printUsage();
+                exit(EXIT_SUCCESS);
+        }
         if (argc < 3) {
                 printUsage();
                 exit(EXIT_FAILURE);
@@ -71,44 +69,12 @@ Dictionary::Dictionary(int argc, char ** argv)
                 }
         }
 
-        cout << "Welcome to blamm -- dictionary model" << endl;
+        cout << "Welcome to blamm -- dictionary module" << endl;
 
-        // read the manifest file
+        const string input(argv[argc-1]);
+        const string dictFilename = input + ".dict";
         SpeciesContainer species;
-
-        string manifestFilename(argv[argc-1]);
-        string dictFilename = manifestFilename + ".dict";
-
-        ifstream ifs(manifestFilename.c_str());
-        if (!ifs)
-                throw runtime_error("Could not open file: " + manifestFilename);
-
-        while (ifs) {
-                string line;
-                getline(ifs, line);
-                if (line.empty())
-                        continue;
-
-                string speciesName, fastaFilename;
-                istringstream iss(line);
-                iss >> speciesName >> fastaFilename;
-
-                if (speciesName.empty() || fastaFilename.empty()) {
-                        throw runtime_error("File " + manifestFilename + " has incorrect format.\n"
-                                            "Refer to the documention for more information.");
-                }
-
-                ifstream fn(fastaFilename);
-                if (!fn)
-                        throw runtime_error("Could not open fasta file: " + fastaFilename);
-
-                species.addSeqFile(speciesName, fastaFilename);
-        }
-
-        ifs.close();
-
-        // create the dictionary of species
-        species.computeNucleotideComposition();
+        species.prepare(input, SpeciesContainer::DictionaryMode::Rebuild);
         species.write(dictFilename);
 
         cout << "Done!  Dictionary written to " << dictFilename << endl;

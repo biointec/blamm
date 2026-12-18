@@ -59,25 +59,40 @@ CUDA builds include code for several GPU generations and PTX for forward compati
 
 ## Quick start
 
-From the repository root, run the supplied example:
+Scan a plain or gzip-compressed FASTA file in one command.
+
+```bash
+blamm scan -rc -pt 0.0001 motifs.jaspar hg38.fa.gz
+```
+
+To try the supplied example from the repository root, run
 
 ```bash
 cd example
-export OPENBLAS_NUM_THREADS=1
-../build/blamm dict sequences.mf
-../build/blamm hist motifs.jaspar sequences.mf
-../build/blamm scan -rc -pt 0.0001 motifs.jaspar sequences.mf
+../build/blamm scan -rc -pt 0.0001 motifs.jaspar sequences/fileA.fa
 ```
 
 Matches are written to `occurrences.gff3` by default. Use `-o matches.bed` for BED6 or add `-c` to scan on GPUs. The `-rc` option searches both strands. Without it, BLAMM searches only the forward strand.
 
-BLAMM has its own worker threads. Keep your BLAS library at one thread per call using `OPENBLAS_NUM_THREADS=1` for OpenBLAS, or `MKL_NUM_THREADS=1` for oneMKL. Set BLAMM's worker count with `-t`, for example `-t 4`.
+Set BLAMM's worker count with `-t`, for example `-t 4`. BLAMM automatically limits OpenBLAS and Intel oneMKL to one thread per call. Other BLAS libraries keep their own threading defaults.
 
 ## Inputs and workflow
 
-### 1. Prepare the sequence dictionary
+### Motif input
 
-List your FASTA files in a manifest, with a group name followed by a filename:
+`scan` and `hist` read [JASPAR count matrices](example/motifs.jaspar) (`.jaspar`) and [MEME DNA probability matrices](https://meme-suite.org/meme/doc/meme-format.html) (`.meme` or `.txt` beginning with `MEME version`).
+
+```bash
+blamm scan -rc -pt 0.0001 motifs.meme hg38.fa.gz
+```
+
+BLAMM uses the first identifier after `MOTIF` and scales each probability by `nsites` (default 20) before adding pseudocounts. The default background comes from the sequences being scanned. To use the frequencies in the MEME file, pass `--meme-background` to both `hist` and `scan`. These histograms have a separate `.meme-bg.dat` suffix.
+
+### Sequence input
+
+`scan`, `dict` and `hist` accept a FASTA file (`.fa`, `.fasta`, `.fna` or `.fas`, optionally followed by `.gz`). BLAMM treats all records in the file as one group and uses the filename without its extensions as the group name. For example, `hg38.fa.gz` becomes `hg38`.
+
+For multiple files or custom group names, use a manifest such as `sequences.mf`. Each line contains a group name and a FASTA path. You can mix plain and compressed files.
 
 ```text
 group1 sequences/fileA.fa
@@ -87,23 +102,20 @@ group1 sequences/fileC.fa
 
 Paths are relative to the working directory. Files in the same group share a background nucleotide composition. Use one group for a common background model, or separate groups for different backgrounds. Group names must not contain whitespace.
 
-FASTA sequence identifiers are taken from the header up to the first whitespace. Use distinct identifiers so matches can be traced back to their sequences.
+BLAMM takes each sequence identifier from the FASTA header up to the first whitespace. Use distinct identifiers so matches can be traced back to their sequences.
+
+### Optional preprocessing
+
+`scan` reuses a saved dictionary and any matching score histograms. It computes a missing dictionary in memory by reading the sequences once before scanning. With `-pt`, it also computes any missing theoretical histograms in memory. This works for both FASTA files and manifests.
+
+For repeated scans, save the dictionary and histograms once with
 
 ```bash
-blamm dict sequences.mf
+blamm dict hg38.fa.gz
+blamm hist motifs.jaspar hg38.fa.gz
 ```
 
-This creates `sequences.mf.dict`, containing sequence information and each group's nucleotide composition.
-
-### 2. Prepare motif score histograms
-
-Put the position frequency matrices (PFMs) in one `.jaspar` file; see [the example motifs](example/motifs.jaspar).
-
-```bash
-blamm hist motifs.jaspar sequences.mf
-```
-
-BLAMM computes a score distribution for each motif and background group. These histograms are needed when scanning with a p-value threshold.
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. Regenerate saved files when the underlying sequences or motifs change. Use `scan --require-precomputed` to stop if a required file is missing, for example when using empirical histograms.
 
 By default, histograms are theoretical distributions computed from the background nucleotide probabilities. To estimate them from the input sequences instead:
 
@@ -115,7 +127,7 @@ blamm hist -e -l 20000000 motifs.jaspar sequences.mf
 
 Each histogram produces a `hist_GROUP_MOTIF.dat` data file and a `.gnu` plotting script for gnuplot.
 
-### 3. Scan for matches
+### Scan options
 
 ```bash
 blamm scan -rc -pt 0.00001 -o matches.gff3 motifs.jaspar sequences.mf
@@ -177,7 +189,7 @@ blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
 
 ### Per-hit p-values
 
-Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the sequence group's nucleotide frequencies.
+Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
 
 BLAMM uses dynamic programming to compute probabilities for the 1,024 highest distinct PWM scores directly. For lower scores, it uses a fine score grid to limit memory use. Reporting works with any threshold and leaves matches and raw scores unchanged. Since `-pt` uses a separate histogram for filtering, a reported p-value can exceed the requested cutoff.
 
@@ -196,6 +208,12 @@ FLUSHOUTPUT                   100000
 `MATRIX_S_W` and `MATRIX_S_H` control the sequence matrix dimensions. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling. These settings affect memory use and performance; the best values depend on the workload and hardware.
 
 `PSEUDOCOUNT` is added to PFM counts before conversion to PWM weights. `FLUSHOUTPUT` controls how many matches the CPU scanner buffers before writing them.
+
+## Citing BLAMM
+
+If you use BLAMM in your research, please cite the original paper.
+
+Fostier, J. [BLAMM: BLAS-based algorithm for finding position weight matrix occurrences in DNA sequences on CPUs and GPUs](https://link.springer.com/article/10.1186/s12859-020-3348-6). *BMC Bioinformatics* **21** (Suppl 2), 81 (2020).
 
 ## Author and license
 
