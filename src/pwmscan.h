@@ -103,6 +103,11 @@ private:
 
         std::mutex myMutex;             // mutex object
         size_t totMatches;              // total number of matches
+        enum class OutputFormat { Gff3, Bed };
+        OutputFormat outputFormat = OutputFormat::Gff3;
+        std::vector<std::string> gffSeqNames, gffMotifNames;
+        struct ScoreRange { double min, max; };
+        std::vector<ScoreRange> bedScoreRanges;
         std::string outputFilename;     // occurrences filename
         std::ofstream os;               // output stream
         std::vector<MotifOccurrence> buffer;    // temporary buffer
@@ -132,6 +137,9 @@ private:
          * Print module instructions
          */
         void printUsage() const;
+
+        void selectOutputFormat(std::string format);
+        void checkOutputNames();
 
         /**
          * Matrix filtering threshold; reported thresholds stay in PWM units.

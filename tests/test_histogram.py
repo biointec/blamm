@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from gff3 import read_matches
+
 
 BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 
@@ -83,11 +85,11 @@ class HistogramTest(unittest.TestCase):
                             "scan", *mode, "-rc", "-t", "2", "-pt", pvalue,
                             "motifs.jaspar", "sequences.mf",
                         )
-                        rows = (self.directory / "occurrences.txt").read_text().splitlines()
+                        rows = list(read_matches(self.directory))
                         # Three valid windows on each strand; each has tail probability 1.
                         self.assertEqual(len(rows), 6 if pvalue == "1" else 0)
                         for row in rows:
-                            self.assertEqual(float(row.split()[5]), 0.0)
+                            self.assertEqual(row.score, 0.0)
                         thresholds = (self.directory / "PWMthresholds.txt").read_text().splitlines()
                         for row in thresholds:
                             threshold = float(row.split()[3])
