@@ -145,11 +145,11 @@ class ThresholdBoundariesTest(unittest.TestCase):
                 self.assertIn("no observations", result.stderr)
                 self.assertNotIn("Wrote ", result.stdout)
 
-    def test_nonfinite_relative_and_pvalue_thresholds_are_rejected(self):
+    def test_invalid_relative_and_pvalue_thresholds_are_rejected(self):
         self.sequences("ACGT")
         self.motifs({"motif": [[4, 3, 2, 1]]})
         for flag in ("-rt", "-pt"):
-            for value in ("nan", "inf", "-inf"):
+            for value in ("nan", "inf", "-inf", "1.00000001"):
                 with self.subTest(flag=flag, value=value):
                     result = self.run_blamm("scan", flag, value, "-t", "1",
                                             "motifs.jaspar", "sequences.mf", success=False)

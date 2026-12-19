@@ -40,6 +40,7 @@
 #endif
 
 #include "pwmscan.h"
+#include "parse_number.h"
 #include "sequence.h"
 #include "species.h"
 
@@ -759,18 +760,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         cudaMode = true;
                 } else if (((arg == "-at") || (arg == "--absthreshold")) && (i+1 < argc-2)) {
                         absThSpecified = true;
-                        absThreshold = atof(argv[i+1]);
+                        if (!parseFloat(argv[i+1], absThreshold))
+                                throw runtime_error("The absolute threshold must be a finite number.");
                         i++;
                 } else if (((arg == "-rt") || (arg == "--relthreshold")) && (i+1 < argc-2)) {
                         relThSpecified = true;
-                        relThreshold = atof(argv[i+1]);
-                        if (!isfinite(relThreshold) || (relThreshold < 0.0) || (relThreshold > 1.0))
+                        if (!parseFloat(argv[i+1], relThreshold, 1.0) || relThreshold < 0.0)
                                 throw runtime_error("The relative threshold should be in range [0..1].");
                         i++;
                 } else if (((arg == "-pt") || (arg == "--pthreshold")) && (i+1 < argc-2)) {
                         pvalueSpecified = true;
-                        pvalue = atof(argv[i+1]);
-                        if (!isfinite(pvalue) || (pvalue < 0.0) || (pvalue > 1.0))
+                        if (!parseFloat(argv[i+1], pvalue, 1.0) || pvalue < 0.0)
                                 throw runtime_error("The p-value should be in range [0..1].");
                         i++;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {

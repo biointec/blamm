@@ -325,6 +325,12 @@ class FastaInputTest(unittest.TestCase):
         for counts in ("-1\t3\t3\t3", "1\t1\t1\t1", "18446744073709551615\t9\t0\t0"):
             path.write_text(original.replace("2\t2\t2\t2", counts))
             self.blamm("scan", "--require-precomputed", "motifs.jaspar", "genome.fa", success=False)
+    def test_invalid_threshold_tokens(self):
+        for option in ("-pt", "-rt", "-at"):
+            for value in ("abc", "", "1junk", "0.1x", "nan", "-inf", "1e90", "1e-60"):
+                with self.subTest(option=option, value=value):
+                    self.blamm("scan", option, value, "motifs.jaspar", "genome.fa", success=False)
+        self.assertFalse((self.root / "PWMthresholds.txt").exists())
 
 if __name__ == "__main__":
     unittest.main()
