@@ -19,8 +19,8 @@ class SequenceCaseTest(unittest.TestCase):
         self.directory = pathlib.Path(self.temp.name)
         # A five-base motif spans three-base matrix rows and six-base
         # blocks, exercising both overlap regions and the partial last block.
-        (self.directory / "settings.cnf").write_text(
-            "MATRIX_S_W 3\nMATRIX_S_H 2\n"
+        (self.directory / "settings.cfg").write_text(
+            "MATRIX_S_W 3\nMATRIX_S_H_CPU 2\n"
         )
         (self.directory / "motifs.jaspar").write_text(
             ">motif\n"

@@ -50,7 +50,7 @@ class MemeTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name)
-        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 8\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_CPU 8\n")
         (self.root / "seq.fa.gz").write_bytes(gzip.compress(b">chr1\nACGTACGTaaaacgNNtttcgc\n"))
         (self.root / "test.jaspar").write_text(JASPAR)
         (self.root / "test.meme").write_bytes((HEADER + MOTIFS).replace("\n", "\r\n").encode())

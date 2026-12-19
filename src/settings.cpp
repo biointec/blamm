@@ -35,34 +35,43 @@ using namespace std;
 // SETTINGS CLASS
 // ============================================================================
 
-Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
+Settings::Settings() : matrix_S_w(250), matrix_S_h_cpu(128), matrix_S_h_gpu(3072),
         matrix_P_tile_min_zero_area(64*64), flushOutput(100000),
-        pseudocount(0.25f), defaultVal(true)
+        pseudocount(0.25f)
 {
-        ifstream ifs("settings.cnf");
-        if (!ifs)
+        ifstream ifs;
+        for (const char* path : {"settings.cfg", "settings.cnf"}) {
+                ifs.open(path);
+                if (ifs) {
+                        filename = path;
+                        break;
+                }
+                if (errno != ENOENT)
+                        throw runtime_error(string("Cannot open ") + path);
+        }
+        if (filename.empty())
                 return;
 
-        defaultVal = false;
-
-        while (ifs) {
-                string line;
-                getline(ifs, line);
-
+        string line;
+        while (getline(ifs, line)) {
                 istringstream iss(line.substr(0, line.find('#')));
                 string key, extra;
                 if (!(iss >> key))
                         continue;
-                auto invalid = [&]() { return runtime_error("Invalid " + key + " in settings.cnf"); };
+                auto invalid = [&]() { return runtime_error("Invalid " + key + " in " + filename); };
+                auto positiveSize = [&](size_t& value) {
+                        if (!readSize(iss, value) || !value || (iss >> extra))
+                                throw invalid();
+                };
 
-                if (key == "MATRIX_S_W" || key == "MATRIX_S_H") {
-                        size_t& dimension = key == "MATRIX_S_W" ? matrix_S_w : matrix_S_h;
-                        if (!readSize(iss, dimension) || !dimension || (iss >> extra))
-                                throw invalid();
+                if (key == "MATRIX_S_W") {
+                        positiveSize(matrix_S_w);
+                } else if (key == "MATRIX_S_H_CPU") {
+                        positiveSize(matrix_S_h_cpu);
+                } else if (key == "MATRIX_S_H_GPU") {
+                        positiveSize(matrix_S_h_gpu);
                 } else if (key == "MATRIX_P_TILE_MIN_ZERO_AREA") {
-                        if (!readSize(iss, matrix_P_tile_min_zero_area) ||
-                            !matrix_P_tile_min_zero_area || (iss >> extra))
-                                throw invalid();
+                        positiveSize(matrix_P_tile_min_zero_area);
                 } else if (key == "PSEUDOCOUNT") {
                         string token;
                         if (!(iss >> token) || !parseFloat(token, pseudocount) || pseudocount < 0 ||
@@ -72,20 +81,23 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                         if (!readSize(iss, flushOutput) || (iss >> extra))
                                 throw invalid();
                 } else {
-                        cerr << "WARNING: settings.cnf contains unknown key: " << key << endl;
+                        cerr << "WARNING: " << filename << " contains unknown key: " << key << endl;
                 }
         }
+        if (ifs.bad())
+                throw runtime_error("Cannot read " + filename);
 }
 
-void Settings::validateMatrices(size_t length, size_t motifs) const
+void Settings::validateMatrices(size_t length, size_t motifs, bool cuda) const
 {
+        const size_t height = cuda ? matrix_S_h_gpu : matrix_S_h_cpu;
         // S includes the overlap. Check products by division before allocating
         // S, P and R or narrowing their indices to signed BLAS integers.
         const size_t limit = numeric_limits<int>::max();
-        const size_t columns = limit / 4 / matrix_S_h;
+        const size_t columns = limit / 4 / height;
         if (!length || !motifs || matrix_S_w > columns || length - 1 > columns - matrix_S_w ||
-            length > limit / 4 / motifs || motifs > limit / matrix_S_h)
-                throw runtime_error("Matrix dimensions exceed the supported range in settings.cnf");
+            length > limit / 4 / motifs || motifs > limit / height)
+                throw runtime_error("Matrix dimensions exceed the supported range");
 }
 
 size_t Settings::parseThreadCount(const char* value)
@@ -98,15 +110,16 @@ size_t Settings::parseThreadCount(const char* value)
         return static_cast<size_t>(count);
 }
 
-void Settings::printSettings()
+void Settings::printSettings() const
 {
-        if (defaultVal)
-                cout << "File settings.cnf not found, using default values" << endl;
+        if (filename.empty())
+                cout << "No settings file found, using default values" << endl;
         else
-                cout << "Loaded configuration from file settings.cnf" << endl;
+                cout << "Loaded configuration from file " << filename << endl;
 
         cout << "  MATRIX_S_W = " << matrix_S_w
-             << "; MATRIX_S_H = " << matrix_S_h
+             << "; MATRIX_S_H_CPU = " << matrix_S_h_cpu
+             << "; MATRIX_S_H_GPU = " << matrix_S_h_gpu
              << "; MATRIX_P_TILE_MIN_ZERO_AREA = " << matrix_P_tile_min_zero_area
              << "; PSEUDOCOUNT = " << pseudocount
              << "; FLUSHOUTPUT = " << flushOutput << "\n";

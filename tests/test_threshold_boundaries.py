@@ -22,8 +22,8 @@ class ThresholdBoundariesTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = pathlib.Path(self.temp.name)
-        (self.directory / "settings.cnf").write_text(
-            "MATRIX_S_W 17\nMATRIX_S_H 7\nMATRIX_P_TILE_MIN_ZERO_AREA 32\n"
+        (self.directory / "settings.cfg").write_text(
+            "MATRIX_S_W 17\nMATRIX_S_H_CPU 7\nMATRIX_S_H_GPU 7\nMATRIX_P_TILE_MIN_ZERO_AREA 32\n"
         )
         (self.directory / "sequences.mf").write_text("group sequences.fa\n")
 
@@ -55,6 +55,42 @@ class ThresholdBoundariesTest(unittest.TestCase):
         keys = [(r.motif, r.start, r.end, r.strand) for r in rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate matches")
         return {key: row.score for key, row in zip(keys, rows)}
+
+    def test_backend_matrix_heights(self):
+        settings = self.directory / "settings.cfg"
+        settings.unlink()
+        # Cross both default matrix boundaries with known maximum-score hits.
+        sequence = list("ACGT" * 192010)
+        starts = [250 * height - 3 for height in (128, 3072)]
+        for start in starts:
+            sequence[start - 1:start + 7] = "CAAAAAAC"
+        self.sequences("".join(sequence))
+        self.motifs({"m": [[100, 0, 0, 0]] * 6})
+        for config, cpu, gpu in [(None, 128, 3072), ("MATRIX_S_W 125", 128, 3072),
+                                 ("MATRIX_S_H_CPU 17", 17, 3072),
+                                 ("MATRIX_S_H_GPU 256", 128, 256),
+                                 ("MATRIX_S_H_GPU 512\nMATRIX_S_H_CPU 31", 31, 512)]:
+            if config:
+                settings.write_text(config + "\n")
+            for mode in MODES:
+                with self.subTest(config=config, mode=mode):
+                    result = self.run_blamm("scan", *mode, "-t", "2", "-rt", "1",
+                                            "motifs.jaspar", "sequences.mf")
+                    self.assertIn(f"MATRIX_S_H_CPU = {cpu};", result.stdout)
+                    self.assertIn(f"MATRIX_S_H_GPU = {gpu};", result.stdout)
+                    self.assertEqual(sorted(r.start for r in read_matches(self.directory)), starts)
+
+    def test_only_active_height_limits_matrix_dimensions(self):
+        self.sequences("ACGT" * 10)
+        self.motifs({"m": [[100, 0, 0, 0]]})
+        for key in ("CPU", "GPU"):
+            (self.directory / "settings.cfg").write_text(f"MATRIX_S_H_{key} 2147483647\n")
+            for mode in MODES:
+                active = "GPU" if "-c" in mode else "CPU"
+                self.run_blamm("scan", *mode, "-t", "1", "motifs.jaspar", "sequences.mf",
+                               success=key != active)
+            self.run_blamm("hist", "-e", "-t", "1", "motifs.jaspar", "sequences.mf",
+                           success=key != "CPU")
 
     def test_exact_maximum_matches_across_lengths_and_backends(self):
         sequence = "aCgT" * 100

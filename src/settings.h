@@ -22,33 +22,34 @@
 #define SETTINGS_H
 
 #include <cstdlib>
+#include <string>
 
 // ============================================================================
 // SETTINGS CLASS
 // ============================================================================
 
 class Settings {
+        std::string filename;
+
 public:
-        size_t matrix_S_w;                      // no of rows in matrix S
-        size_t matrix_S_h;                      // no of cols in matrix S
+        size_t matrix_S_w;                      // sequence positions per row
+        size_t matrix_S_h_cpu;                  // rows per CPU matrix
+        size_t matrix_S_h_gpu;                  // rows per GPU matrix
         size_t matrix_P_tile_min_zero_area;     // minimum area of zeros in P when tiling
         size_t flushOutput;                     // flush output
         float pseudocount;                      // pseudocount
 
-        bool defaultVal;                        // default values used
-
-public:
         /**
          * Default constructor
          */
         Settings();
-        void validateMatrices(size_t length, size_t motifs) const;
+        void validateMatrices(size_t length, size_t motifs, bool cuda = false) const;
         static size_t parseThreadCount(const char* value);
 
         /**
          * Print settings to screen
          */
-        void printSettings();
+        void printSettings() const;
 };
 
 #endif

@@ -37,7 +37,7 @@ class PvalueTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name)
-        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 8\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_CPU 8\n")
 
     def run_blamm(self, *args):
         result = subprocess.run([str(BINARY), *args], cwd=self.root, capture_output=True,

@@ -23,7 +23,7 @@ class MemoryLimitTest(unittest.TestCase):
             root = pathlib.Path(work)
             (root / "x.fa").write_text(">x\nACGT\n")
             (root / "m.cb").write_text(">m\n1 2 3 4\n")
-            (root / "settings.cnf").write_text("MATRIX_S_W 100000\nMATRIX_S_H 1000\n")
+            (root / "settings.cfg").write_text("MATRIX_S_W 100000\nMATRIX_S_H_CPU 1000\n")
             for cmd in (["scan"], ["hist", "-e"]):
                 with self.subTest(command=cmd):
                     result = subprocess.run(

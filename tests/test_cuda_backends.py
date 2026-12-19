@@ -63,7 +63,7 @@ class CudaBackendsTest(unittest.TestCase):
         return found
 
     def test_pvalues_match_cpu(self):
-        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 17\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_CPU 17\nMATRIX_S_H_GPU 17\n")
 
         def annotated_hits():
             hits = []
@@ -107,8 +107,8 @@ class CudaBackendsTest(unittest.TestCase):
                  (32, 16, ("-pt", "0.0001"))]
         for height, tile, threshold in cases:
             with self.subTest(height=height, tile=tile, threshold=threshold):
-                (self.root / "settings.cnf").write_text(
-                    f"MATRIX_S_W 7\nMATRIX_S_H {height}\nMATRIX_P_TILE_MIN_ZERO_AREA {tile}\n"
+                (self.root / "settings.cfg").write_text(
+                    f"MATRIX_S_W 7\nMATRIX_S_H_GPU {height}\nMATRIX_P_TILE_MIN_ZERO_AREA {tile}\n"
                 )
                 self.scan("cublas", *threshold)
                 expected = self.matches()

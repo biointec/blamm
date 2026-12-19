@@ -201,6 +201,7 @@ void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) co
         protect(motifs);
         protect(sequences);
         protect(sequences + ".dict");
+        protect("settings.cfg");
         protect("settings.cnf");
         for (const auto& species : speciesContainer) {
                 for (const auto& file : species.getSequenceFilenames())
@@ -401,7 +402,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
         // we're reading the fasta files in blocks that overlap
         SeqBlock block;
         size_t overlap = motifContainer.getMaxMotifLen() - 1;
-        size_t payload = settings.matrix_S_h * settings.matrix_S_w;
+        size_t payload = settings.matrix_S_h_cpu * settings.matrix_S_w;
 
         while (seqBatch.getNextOverlappingBlock(block, payload, overlap)) {
                 for (size_t i = 0; i < min<size_t>(block.size(), payload); i++) {
@@ -463,7 +464,7 @@ void PWMScan::scanThreadBLAS(size_t speciesID,
 {
         size_t overlap = motifContainer.getMaxMotifLen() - 1;
         size_t w = settings.matrix_S_w;
-        size_t h = settings.matrix_S_h;
+        size_t h = settings.matrix_S_h_cpu;
 
         // pattern matrix
         const Matrix& P = motifContainer.getMatrix();
@@ -541,7 +542,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         size_t overlap = motifContainer.getMaxMotifLen() - 1;
         size_t w = settings.matrix_S_w;
-        size_t h = settings.matrix_S_h;
+        size_t h = settings.matrix_S_h_gpu;
 
         // set CUDA device for this thread
         cudaSetDevice(devID);
@@ -897,7 +898,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Scanning only the forward strand of the input sequence(s)" << endl;
         }
 
-        settings.validateMatrices(motifContainer.getMaxMotifLen(), motifContainer.size());
+        settings.validateMatrices(motifContainer.getMaxMotifLen(), motifContainer.size(), cudaMode && !simpleMode);
         // compute the matrix tiles
         motifContainer.generateMatrixTiles(settings.matrix_P_tile_min_zero_area);
 
@@ -922,7 +923,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Using " << numDevices << " GPU devices" << endl;
 
                 // CUDA indices, cuBLAS dimensions, and the occurrence counter are signed ints.
-                const size_t height = settings.matrix_S_h;
+                const size_t height = settings.matrix_S_h_gpu;
                 if (motifContainer.size() > size_t(numeric_limits<int>::max()) / 2 / height)
                         throw runtime_error("CUDA matrix dimensions exceed the supported range");
 

@@ -201,19 +201,61 @@ To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct score
 
 A saved **empirical** histogram uses the original interpolated score cutoff. The reported `--pvalues` still use the theoretical background model and can exceed an empirical `-pt` cutoff.
 
+## CPU and GPU performance
+
+We ran the whole-genome benchmark from [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) at `-pt 1e-4`. Each run scanned both strands of the complete [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle) with all 1,404 non-redundant [JASPAR CORE 2018](https://jaspar2018.genereg.net/downloads/) motifs. The 3,366 reference sequences contain 3,043,453,468 A/C/G/T bases.
+
+| Backend | Default matrix height | Wall time | Speedup over CPU |
+| --- | ---: | ---: | ---: |
+| CPU (oneMKL) | 128 | 30 min 00 s | 1.0× |
+| GPU (cuBLAS) | 3072 | 7 min 43 s | 3.9× |
+| GPU (fused FP32) | 3072 | 5 min 21 s | 5.6× |
+
+We used an Intel Core i7-13700F (16 cores, 24 threads) and one NVIDIA GeForce RTX 4060 Ti (8 GB) under Ubuntu 24.04 on WSL2. All three runs used BLAMM’s default matrix sizes and 24 CPU workers.
+
+Wall time covers one `scan` per backend, including FASTA input, background estimation, threshold calculation and writing uncompressed GFF3 to SSD. All three runs reported 994,008,922 matches and wrote about 76 GB each. BLAMM counts each motif and strand separately, including overlapping matches.
+
+<details>
+<summary>Reproduce the benchmark</summary>
+
+We built BLAMM (commit `c92970c`, Release) with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. Follow the [fused GPU build instructions](#fused-fp32-gpu-backend), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
+
+Run from the repository root in Bash with at least 80 GB of free space. The thread limits below apply to individual BLAS calls. BLAMM uses its own worker threads. The commands create a fresh directory without a settings file, dictionary or histograms. Each scan replaces `occurrences.gff3`.
+
+```bash
+(
+    set -e
+    blamm="$PWD/build-gpu/blamm"
+    mkdir hg38-benchmark
+    cd hg38-benchmark
+    curl -fL https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta -o hg38.fa
+    curl -fL https://jaspar2018.genereg.net/download/data/2018/CORE/JASPAR2018_CORE_non-redundant_pfms_jaspar.txt -o motifs.jaspar
+
+    export MKL_THREADING_LAYER=GNU OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    time env BLAMM_CUDA_BACKEND=fused "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
+    time env BLAMM_CUDA_BACKEND=cublas "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
+    time "$blamm" scan -rc -pt 1e-4 motifs.jaspar hg38.fa
+)
+```
+
+</details>
+
 ## Advanced settings
 
-BLAMM reads `settings.cnf` from the working directory when present. Its defaults are:
+BLAMM reads [`settings.cfg`](example/settings.cfg) from the working directory. If this file is absent, it looks for `settings.cnf`. Omitted settings use these defaults.
 
 ```text
 MATRIX_S_W                    250
-MATRIX_S_H                    1000
+MATRIX_S_H_CPU                128
+MATRIX_S_H_GPU                3072
 MATRIX_P_TILE_MIN_ZERO_AREA    4096
 PSEUDOCOUNT                   0.25
 FLUSHOUTPUT                   100000
 ```
 
-`MATRIX_S_W` and `MATRIX_S_H` control the sequence matrix dimensions. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling. These settings affect memory use and performance; the best values depend on the workload and hardware.
+`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. Both CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently. Replace the former shared height setting with these two keys when migrating an existing configuration.
+
+Smaller CPU matrices can improve cache reuse. Taller GPU matrices process more sequence per kernel launch and require more device memory. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling.
 
 `PSEUDOCOUNT` is added to PFM counts before conversion to PWM weights. `FLUSHOUTPUT` controls how many matches the CPU scanner buffers before writing them.
 
