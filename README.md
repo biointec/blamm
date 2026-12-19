@@ -213,16 +213,19 @@ We ran the whole-genome benchmark from [Table 3 of the BLAMM paper](https://link
 | --- | ---: | ---: | ---: |
 | CPU (oneMKL) | 128 | 30 min 00 s | 1.0× |
 | GPU (cuBLAS) | 3072 | 7 min 43 s | 3.9× |
-| GPU (fused FP32) | 3072 | 5 min 21 s | 5.6× |
+| GPU (fused FP32) | 3072 | 5 min 26 s | 5.5× |
+| GPU (fused FP16) | 3072 | 2 min 37 s | 11.4× |
 
-We used an Intel Core i7-13700F (16 cores, 24 threads) and one NVIDIA GeForce RTX 4060 Ti (8 GB) under Ubuntu 24.04 on WSL2. All three runs used BLAMM’s default matrix sizes and 24 CPU workers.
+We used an Intel Core i7-13700F (16 cores, 24 threads) and one NVIDIA GeForce RTX 4060 Ti (8 GB) under Ubuntu 24.04 on WSL2. All four runs used BLAMM’s default matrix sizes and 24 CPU workers.
 
-Wall time covers one `scan` per backend, including FASTA input, background estimation, threshold calculation and writing uncompressed GFF3 to SSD. All three runs reported 994,008,922 matches and wrote about 76 GB each. BLAMM counts each motif and strand separately, including overlapping matches.
+Wall time measured with GNU `time` covers one `scan` per backend, including FASTA input, background estimation, threshold calculation and writing uncompressed GFF3 to SSD. All four runs reported 994,008,922 matches and wrote about 76 GB each. BLAMM counts each motif and strand separately, including overlapping matches.
+
+Fused FP16 was 2.1× as fast as fused FP32 on this workload. The two fused runs produced identical GFF3 records, including scores, after accounting for output order.
 
 <details>
 <summary>Reproduce the benchmark</summary>
 
-We built BLAMM (commit `c92970c`, Release) with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. Follow the [fused GPU build instructions](#fused-gpu-backends), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
+We used Release builds with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. The CPU and cuBLAS timings come from commit `c92970c`. Both fused runs used commit `70e5bfe`. Follow the [fused GPU build instructions](#fused-gpu-backends), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
 
 Run from the repository root in Bash with at least 80 GB of free space. The thread limits below apply to individual BLAS calls. BLAMM uses its own worker threads. The commands create a fresh directory without a settings file, dictionary or histograms. Each scan replaces `occurrences.gff3`.
 
@@ -236,9 +239,10 @@ Run from the repository root in Bash with at least 80 GB of free space. The thre
     curl -fL https://jaspar2018.genereg.net/download/data/2018/CORE/JASPAR2018_CORE_non-redundant_pfms_jaspar.txt -o motifs.jaspar
 
     export MKL_THREADING_LAYER=GNU OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-    time env BLAMM_CUDA_BACKEND=fused "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
-    time env BLAMM_CUDA_BACKEND=cublas "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
-    time "$blamm" scan -rc -pt 1e-4 motifs.jaspar hg38.fa
+    /usr/bin/time -f "%e s" env BLAMM_CUDA_BACKEND=fp16 "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
+    /usr/bin/time -f "%e s" env BLAMM_CUDA_BACKEND=fused "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
+    /usr/bin/time -f "%e s" env BLAMM_CUDA_BACKEND=cublas "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
+    /usr/bin/time -f "%e s" "$blamm" scan -rc -pt 1e-4 motifs.jaspar hg38.fa
 )
 ```
 
