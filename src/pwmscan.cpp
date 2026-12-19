@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <exception>
 #include <cctype>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
 #else
@@ -175,6 +176,39 @@ static string escapeGff(const string& value, bool seqID)
                 }
         }
         return result;
+}
+
+// stat follows symlinks. Device and inode also identify hard links.
+static bool sameFile(const string& first, const string& second)
+{
+        struct stat a, b;
+        return first == second ||
+               (stat(first.c_str(), &a) == 0 && stat(second.c_str(), &b) == 0 &&
+                a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+
+void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) const
+{
+        const string thresholds = "PWMthresholds.txt";
+        auto protect = [&](const string& input) {
+                if (sameFile(thresholds, input))
+                        throw runtime_error("PWMthresholds.txt would overwrite input " + input);
+                if (outputFilename != "-" && sameFile(outputFilename, input))
+                        throw runtime_error(outputFilename + " would overwrite input " + input);
+        };
+        protect(motifs);
+        protect(sequences);
+        protect(sequences + ".dict");
+        protect("settings.cnf");
+        for (const auto& species : speciesContainer) {
+                for (const auto& file : species.getSequenceFilenames())
+                        protect(file);
+                if (pvalueSpecified && !allScores && pvalue > 0)
+                        for (const auto& motif : motifContainer)
+                                protect(histdir + motifContainer.histogramName(species.getName(), motif) + ".dat");
+        }
+        if (outputFilename != "-" && sameFile(outputFilename, thresholds))
+                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
 }
 
 void PWMScan::checkOutputNames()
@@ -655,12 +689,41 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 }
 #endif
 
+vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomputed) const
+{
+        vector<float> result;
+        const string sample = species.sourceStamp();
+        size_t computed = 0;
+        for (const auto& motif : motifContainer) {
+                const string filename = histdir + motifContainer.histogramName(species.getName(), motif) + ".dat";
+                const string model = motifContainer.histogramModel(motif, settings.pseudocount);
+                ScoreHistogram hist;
+                const auto status = hist.loadHistogram(filename, model, sample);
+                if (status == ScoreHistogram::LoadResult::Loaded) {
+                        result.push_back(hist.getScoreCutoff(pvalue));
+                        continue;
+                }
+                if (requirePrecomputed) {
+                        const string reason = status == ScoreHistogram::LoadResult::Missing ?
+                                              "Missing histogram: " : "Incompatible histogram: ";
+                        throw runtime_error(reason + filename + ". Run blamm hist first.");
+                }
+                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(), ScoreHistogram::defaultBins);
+                theoretical.addTheoretical(motif, motifContainer.getBackground());
+                result.push_back(theoretical.getScoreCutoff(pvalue));
+                ++computed;
+        }
+        if (computed)
+                cout << "Computed " << computed << " theoretical histogram(s) in memory.\n";
+        return result;
+}
+
 PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         totMatches(0),
         absThSpecified(false), absThreshold(0.0), relThSpecified(false),
         relThreshold(0.95), pvalueSpecified(false), pvalue(0.0001),
         maxScoreOnly(false), allScores(false),
-        numThreads(thread::hardware_concurrency()), revCompl(false)
+        numThreads(max(1u, thread::hardware_concurrency())), revCompl(false)
 {
         // check for sufficient arguments
         if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
@@ -711,9 +774,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 throw runtime_error("The p-value should be in range [0..1].");
                         i++;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
-                        numThreads = atoi(argv[i+1]);
-                        if (numThreads < 1)
-                                throw runtime_error("Number of threads must be a non-zero positive number");
+                        numThreads = Settings::parseThreadCount(argv[i+1]);
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);
@@ -851,6 +912,16 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         // Validate identifiers before truncating either output file.
         checkOutputNames();
+        checkOutputPaths(motifFilename, argv[argc-1]);
+
+        // Validate every group before touching either output or writing a pipe header.
+        vector<vector<float>> cutoffs;
+        if (pvalueSpecified && !allScores && pvalue > 0) {
+                for (const auto& species : speciesContainer) {
+                        motifContainer.generateWeights(species, settings.pseudocount);
+                        cutoffs.push_back(pvalueCutoffs(species, requirePrecomputed));
+                }
+        }
 
         // C) scan the sequences
         ofstream ofsCutoff("PWMthresholds.txt");
@@ -858,6 +929,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 throw runtime_error("Cannot open output file: PWMthresholds.txt");
         ofsCutoff.precision(numeric_limits<float>::max_digits10);
 
+        // A previously dangling symlink may now resolve to the new threshold file.
+        if (outputFilename != "-" && sameFile(outputFilename, "PWMthresholds.txt"))
+                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
         openOutput();
         const string destination = outputFilename == "-" ? "stdout" : outputFilename;
 
@@ -889,38 +963,16 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 motif.setThreshold(threshold);
                         }
                 } else if (pvalueSpecified) {
-                        // hist computes one distribution per forward motif.
-                        // Reuse it for the reverse complement and permutations.
-                        const auto& background = motifContainer.getBackground();
-                        map<string, float> cutoffs;
-                        size_t computed = 0;
+                        size_t i = 0;
                         for (auto& motif : motifContainer) {
-                                if (allScores || pvalue == 0.0f) {
-                                        motif.setThreshold(allScores ? motif.getMinScore() :
-                                                           numeric_limits<float>::infinity());
-                                        continue;
-                                }
-                                const string filename = motifContainer.histogramName(species.getName(), motif);
-                                auto entry = cutoffs.emplace(filename, 0.0f);
-                                if (entry.second) {
-                                        ScoreHistogram hist;
-                                        if (hist.loadHistogram(histdir, filename)) {
-                                                entry.first->second = hist.getScoreCutoff(pvalue);
-                                        } else {
-                                                if (requirePrecomputed)
-                                                        throw runtime_error("Missing histogram: " + histdir + filename +
-                                                                            ".dat. Run blamm hist first.");
-                                                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(),
-                                                                           ScoreHistogram::defaultBins);
-                                                theoretical.addTheoretical(motif, background);
-                                                entry.first->second = theoretical.getScoreCutoff(pvalue);
-                                                ++computed;
-                                        }
-                                }
-                                motif.setThreshold(entry.first->second);
+                                if (allScores)
+                                        motif.setThreshold(motif.getMinScore());
+                                else if (pvalue == 0)
+                                        motif.setThreshold(numeric_limits<float>::infinity());
+                                else
+                                        motif.setThreshold(cutoffs[speciesID][i]);
+                                ++i;
                         }
-                        if (computed)
-                                cout << "Computed " << computed << " missing theoretical histogram(s) in memory.\n";
                 }
 
                 // Prepare immutable output metadata before starting this group's workers.

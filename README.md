@@ -115,7 +115,9 @@ blamm dict hg38.fa.gz
 blamm hist motifs.jaspar hg38.fa.gz
 ```
 
-The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. Regenerate saved files when the underlying sequences or motifs change. Use `scan --require-precomputed` to stop if a required file is missing, for example when using empirical histograms.
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. BLAMM checks the manifest and source file timestamps before reusing a dictionary. Each new histogram ends with a comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
+
+A scan treats incompatible histograms and older files without this metadata as missing and computes theoretical replacements in memory. Use `scan --require-precomputed` to stop before writing output if required files are missing or incompatible. This is especially useful for empirical histograms. Regenerate those files with `hist -e` after upgrading or changing the input.
 
 By default, histograms are theoretical distributions computed from the background nucleotide probabilities. To estimate them from the input sequences instead:
 
@@ -125,7 +127,7 @@ blamm hist -e -l 20000000 motifs.jaspar sequences.mf
 
 `-l` sets the number of nucleotides sampled per group; its default is 10 million. `-b` sets the number of histogram bins, with a default of 250. Use `-H path/to/histograms` to write the files into an existing directory.
 
-Each histogram produces a `hist_GROUP_MOTIF.dat` data file and a `.gnu` plotting script for gnuplot.
+The `hist` command writes separate distributions for the forward strand (`hist_GROUP_MOTIF.dat`) and reverse strand (`hist-rc_GROUP_MOTIF.dat`), each with a `.gnu` plotting script. The two distributions can differ when the background is asymmetric or the sampled sequences favor one strand. A forward-only scan reads only the forward distribution. The filenames retain the full motif identifier, including suffixes such as `__12`.
 
 ### Scan options
 

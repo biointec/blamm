@@ -68,6 +68,7 @@ class FastaInputTest(unittest.TestCase):
         self.assertEqual(self.scan(source, "-pt", "0.3", "-H", "saved"), empirical)
         path = self.root / "saved/hist_genome_v1_two.dat"
         path.unlink()
+        (self.root / "saved/hist-rc_genome_v1_two.dat").unlink()
         mixed = self.scan(source, "-pt", "0.3", "-H", "saved")
         expected = [line for name, result in [("one", empirical), ("two", theoretical)]
                     for line in result[1].splitlines() if line.split("\t")[1] == name]
@@ -122,11 +123,152 @@ class FastaInputTest(unittest.TestCase):
         path.write_bytes(gzip.compress(FASTA))
         self.blamm("dict", source)
         path.write_bytes(gzip.compress(FASTA)[:-5])
-        os.utime(path, (1, 1))  # Force use of the dictionary and read failure in a worker.
+        os.utime(path, (1, 1))
+        # Keep the dictionary newer than the broken input to exercise worker failures.
+        os.utime(self.root / (source + ".dict"), None)
         for mode in [(), ("-s",)]:
             result = self.blamm("scan", *mode, "-t", "2", "motifs.jaspar", source, success=False)
             self.assertIn(source, result.stderr)
             self.assertNotIn("Wrote ", result.stdout)
+
+
+    def test_empty_motif_collection(self):
+        for content in ("", "  \n"):
+            (self.root / "empty.jaspar").write_text(content)
+            for module in ("scan", "hist"):
+                result = self.blamm(module, "empty.jaspar", "genome.fa", success=False)
+                self.assertIn("No motifs", result.stderr)
+
+    def test_incomplete_jaspar_matrix(self):
+        rows = ">m\nA [ 4 1 ]\nC [ 2 4 ]\nG [ 7 3 ]\n"
+        for last in ("", "T [ ]", "T [ 1 ]", "T [ 0 1 2 ]", "T [ 1 2", "T [ x 2 ]"):
+            (self.root / "bad.jaspar").write_text(rows + last)
+            for module in ("scan", "hist"):
+                result = self.blamm(module, "bad.jaspar", "genome.fa", success=False)
+                self.assertIn("Invalid JASPAR row", result.stderr)
+
+    def test_invalid_thread_counts(self):
+        for count in ("0", "-1", "2x", "999999999999999999999"):
+            for args in [("hist", "-e"), ("scan",)]:
+                result = self.blamm(*args, "-t", count, "motifs.jaspar", "genome.fa", success=False)
+                self.assertIn("Number of threads", result.stderr)
+        self.assertFalse(list(self.root.glob("hist_*")))
+
+    def test_embedded_nul_is_rejected(self):
+        for data in (b">x\nA\0TTT\nC\n", b">x " + b"a" * 70000 + b"\0\nAC\n"):
+            for name in ("nul.fa", "nul.fa.gz"):
+                (self.root / name).write_bytes(gzip.compress(data) if name.endswith(".gz") else data)
+                result = self.blamm("scan", "motifs.jaspar", name, success=False)
+                self.assertIn("NUL", result.stderr)
+                self.assertIn(name, result.stderr)
+
+    def test_manifest_and_all_its_sources_must_match_dictionary(self):
+        manifest = self.root / "seq.mf"
+        other = self.root / "other.fa"
+        other.write_text(">other\nAAAA\n")
+        self.blamm("dict", "seq.mf")
+        manifest.write_text("genome other.fa\n")
+        strict = ("scan", "--require-precomputed", "-rt", "0", "motifs.jaspar", "seq.mf")
+        self.assertIn("outdated dictionary", self.blamm(*strict, success=False).stderr)
+        before = self.scan("seq.mf", "-rt", "0")
+        self.assertTrue(before[0])
+        self.assertTrue(all(row.startswith("other\t") for row in before[0]))
+
+        self.blamm("dict", "seq.mf")
+        other.write_text(">other\nCCCC\n")
+        os.utime(other, (other.stat().st_mtime + 10,) * 2)
+        self.assertIn("outdated dictionary", self.blamm(*strict, success=False).stderr)
+        after = self.scan("seq.mf", "-rt", "0")
+        self.assertNotEqual(before[1], after[1])
+        self.assertEqual(after[0], self.scan("other.fa", "-rt", "0")[0])
+
+    def test_scan_outputs_cannot_overwrite_inputs_or_each_other(self):
+        (self.root / "alias").symlink_to("genome.fa")
+        os.link(self.root / "genome.fa", self.root / "hardlink")
+        thresholds = self.root / "PWMthresholds.txt"
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "motifs.jaspar", "seq.mf")
+        for output in ("genome.fa", "alias", "hardlink", "motifs.jaspar", "seq.mf",
+                       "seq.mf.dict", "hist_genome_one.dat", "./PWMthresholds.txt"):
+            source = "genome.fa" if output == "genome.fa" else "seq.mf"
+            thresholds.write_text("prior thresholds")
+            before = (self.root / output).read_bytes()
+            self.blamm("scan", "-pt", "0.1", "-o", output, "motifs.jaspar", source, success=False)
+            self.assertEqual((self.root / output).read_bytes(), before)
+            self.assertEqual(thresholds.read_text(), "prior thresholds")
+        thresholds.unlink()
+        thresholds.symlink_to("genome.fa")
+        self.blamm("scan", "motifs.jaspar", "genome.fa", success=False)
+        self.assertEqual((self.root / "genome.fa").read_bytes(), FASTA)
+
+    def test_strict_failure_in_second_group_preserves_both_outputs(self):
+        (self.root / "seq.mf").write_text("first genome.fa\nsecond genome.fa\n")
+        self.blamm("dict", "seq.mf")
+        self.blamm("hist", "motifs.jaspar", "seq.mf")
+        (self.root / "hist_second_two.dat").unlink()
+        outputs = [self.root / name for name in ("occurrences.gff3", "PWMthresholds.txt")]
+        for path in outputs:
+            path.write_text("previous results")
+        for options in [(), ("-o", "-")]:
+            result = self.blamm("scan", "--require-precomputed", "-pt", "0.3", *options,
+                                "motifs.jaspar", "seq.mf", success=False)
+            self.assertIn("hist_second_two.dat", result.stderr)
+            if options:
+                self.assertEqual(result.stdout, "")
+            for path in outputs:
+                self.assertEqual(path.read_text(), "previous results")
+
+    def test_histograms_validate_background_motif_and_pseudocount(self):
+        (self.root / "other").mkdir()
+        (self.root / "other/genome.fa").write_text(">other\nGGGGGGGGGGGGGGGGGGT\n")
+        self.blamm("dict", "genome.fa")
+        strict = ("scan", "-pt", "0.1", "--require-precomputed", "motifs.jaspar", "genome.fa")
+
+        def check_stale():
+            error = self.blamm(*strict, success=False)
+            self.assertIn("Incompatible histogram", error.stderr)
+            # An empty directory forces a fresh theoretical calculation.
+            self.assertEqual(self.scan("genome.fa", "-pt", "0.1"),
+                             self.scan("genome.fa", "-pt", "0.1", "-H", "saved"))
+
+        self.blamm("hist", "motifs.jaspar", "other/genome.fa")
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        self.blamm(*strict)
+        path = self.root / "motifs.jaspar"
+        path.write_text(path.read_text().replace("4 1", "3 2"))
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        with (self.root / "settings.cnf").open("a") as settings:
+            settings.write("PSEUDOCOUNT 1\n")
+        check_stale()
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        legacy = self.root / "hist_genome_one.dat"
+        legacy.write_text(legacy.read_text().split("#")[0])
+        check_stale()
+
+    def test_empirical_histogram_requires_same_sample_even_with_equal_counts(self):
+        (self.root / "other").mkdir()
+        (self.root / "other/genome.fa").write_text(">seq\nAAAACCCCGGGGTTTT\n")
+        (self.root / "genome.fa").write_text(">seq\nACGTACGTACGTACGT\n")
+        self.blamm("dict", "genome.fa")
+        self.blamm("hist", "-e", "-t", "2", "motifs.jaspar", "other/genome.fa")
+        args = ("scan", "--require-precomputed", "-pt", "0.1", "motifs.jaspar", "genome.fa")
+        self.assertIn("Incompatible histogram", self.blamm(*args, success=False).stderr)
+        self.blamm("hist", "-e", "-t", "2", "motifs.jaspar", "genome.fa")
+        self.blamm(*args)
+
+    def test_jaspar_permutations_have_independent_histograms(self):
+        path = self.root / "motifs.jaspar"
+        original = path.read_text().split(">two")[0]
+        permuted = ">one__12\nA [ 1 4 ]\nC [ 2 3 ]\nG [ 3 2 ]\nT [ 4 1 ]\n"
+        self.blamm("dict", "genome.fa")
+        for text, options in [(permuted, ("-e",)), (original + permuted, ())]:
+            path.write_text(text)
+            self.blamm("hist", "-t", "2", *options, "motifs.jaspar", "genome.fa")
+            self.assertTrue((self.root / "hist_genome_one__12.dat").exists())
+            rows, _ = self.scan("genome.fa", "--require-precomputed", "-pt", "0.5")
+            self.assertTrue(any("Name=one__12;" in row for row in rows))
 
 
 if __name__ == "__main__":

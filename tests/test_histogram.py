@@ -36,7 +36,7 @@ class HistogramTest(unittest.TestCase):
             "hist", "-t", "1", "-b", "2", *options,
             "motifs.jaspar", "sequences.mf",
         )
-        lines = (self.directory / "hist_group_motif.dat").read_text().splitlines()
+        lines = (self.directory / "hist_group_motif.dat").read_text().split("#")[0].splitlines()
         return [int(line.split()[1]) for line in lines[1:]]
 
     def test_theoretical_histogram_accumulates_shared_bins(self):
@@ -66,7 +66,7 @@ class HistogramTest(unittest.TestCase):
                         "hist", "-t", "2", "-b", str(bins), *options,
                         "motifs.jaspar", "sequences.mf",
                     )
-                    lines = (self.directory / "hist_group_motif.dat").read_text().splitlines()
+                    lines = (self.directory / "hist_group_motif.dat").read_text().split("#")[0].splitlines()
                     header = lines[0].split()
                     self.assertEqual(int(header[0]), bins)
                     self.assertEqual([float(value) for value in header[1:]], [0.0, 0.0])

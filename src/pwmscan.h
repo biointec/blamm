@@ -147,6 +147,8 @@ private:
         void openOutput();
         void writeOutput(const std::string& data);
         void checkOutputNames();
+        std::vector<float> pvalueCutoffs(const Species& species, bool requirePrecomputed) const;
+        void checkOutputPaths(const std::string& motifs, const std::string& sequences) const;
         void appendOccurrence(std::vector<MotifOccurrence>& occurrences, size_t motifID,
                               size_t speciesID, const SeqPos& pos, float score,
                               const char* window) const;

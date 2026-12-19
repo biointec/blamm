@@ -164,7 +164,7 @@ void Histogram::generateTheoreticalHist(const MotifContainer& motifContainer,
 
 Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::defaultLength),
         numBins(ScoreHistogram::defaultBins),
-        numThreads(thread::hardware_concurrency()), empirical(false)
+        numThreads(max(1u, thread::hardware_concurrency())), empirical(false)
 {
         // check for sufficient arguments
         if (argc == 3 && (string(argv[2]) == "-h" || string(argv[2]) == "--help")) {
@@ -197,7 +197,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 } else if (arg == "--meme-background") {
                         useMemeBackground = true;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
-                        numThreads = atoi(argv[i+1]);
+                        numThreads = Settings::parseThreadCount(argv[i+1]);
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);
@@ -215,11 +215,14 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
         string motifFilename = string(argv[argc-2]);
 
         MotifContainer motifContainer;
-        motifContainer.load(motifFilename, false, useMemeBackground);
+        motifContainer.load(motifFilename, true, useMemeBackground);
         SpeciesContainer speciesContainer;
         speciesContainer.prepare(argv[argc-1]);
         cout << "Loaded " << motifContainer.size() << " motifs from disk";
         cout << "\nMaximum motif size: " << motifContainer.getMaxMotifLen() << endl;
+
+        // A sample can also be strand-biased under a symmetric background.
+        motifContainer.addReverseComplements();
 
         // compute the matrix tiles (only for empirical)
         if (empirical)
@@ -235,9 +238,12 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 else
                         species.writeNuclProbabilities(settings.pseudocount);
 
-                // compute PWMs and generate the pattern matrix
-                motifContainer.generateMatrix(species, settings.pseudocount);
+                if (empirical)
+                        motifContainer.generateMatrix(species, settings.pseudocount);
+                else
+                        motifContainer.generateWeights(species, settings.pseudocount);
 
+                const string sample = empirical ? species.sourceStamp() : "";
                 // now generate score histograms for each motif
                 vector<ScoreHistogram> histContainer;
                 for (size_t i = 0; i < motifContainer.size(); i++) {
@@ -254,6 +260,8 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 for (size_t i = 0; i < histContainer.size(); i++)
                         histContainer[i].writeGNUPlotFile(histdir,
                                 motifContainer.histogramName(species.getName(), motifContainer[i]),
-                                motifContainer[i].getName() + " (" + species.getName() + ")");
+                                motifContainer[i].getName() + " (" + species.getName() +
+                                (motifContainer[i].isRevCompl() ? ", -)" : ", +)"),
+                                motifContainer.histogramModel(motifContainer[i], settings.pseudocount), sample);
         }
 }

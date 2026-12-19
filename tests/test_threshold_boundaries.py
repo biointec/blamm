@@ -110,7 +110,7 @@ class ThresholdBoundariesTest(unittest.TestCase):
             # Old histogram files use six significant digits. Endpoints must
             # also work with those files, without regenerating the histogram.
             for path in self.directory.glob("hist_*.dat"):
-                lines = path.read_text().splitlines()
+                lines = path.read_text().split("#")[0].splitlines()
                 header = lines[0].split()
                 lines[0] = header[0] + "\t" + "\t".join(
                     format(float(value), ".6g") for value in header[1:])

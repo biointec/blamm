@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <fstream>
 #include <array>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 
@@ -162,31 +163,51 @@ bool FastaBatch::moveToNextFile()
         return true;
 }
 
+bool FastaBatch::readChunk(string& line)
+{
+        line.clear();
+        do {
+                if (_cursor == _available) {
+                        const int count = gzread(_ifs.get(), _lineBuffer.data(), _lineBuffer.size());
+                        const auto& filename = seqFiles[_currFileIdx - 1];
+                        if (count <= 0) {
+                                int status;
+                                const char* message = gzerror(_ifs.get(), &status);
+                                if (status != Z_OK)
+                                        throw runtime_error("Cannot read FASTA file " + filename + ": " + message);
+                                return !line.empty();
+                        }
+                        if (memchr(_lineBuffer.data(), '\0', count))
+                                throw runtime_error("Unexpected NUL byte in FASTA file: " + filename);
+                        _cursor = 0;
+                        _available = count;
+                }
+                const char* start = _lineBuffer.data() + _cursor;
+                const size_t remaining = _available - _cursor;
+                const char* newline = static_cast<const char*>(memchr(start, '\n', remaining));
+                if (newline) {
+                        line.append(start, newline - start);
+                        _cursor += newline - start + 1;
+                        return true;
+                }
+                line.append(start, remaining);
+                _cursor = _available;
+                // SeqBlock joins adjacent chunks, even for an unwrapped chromosome.
+        } while (line.front() == '>');
+        return true;
+}
+
 bool FastaBatch::getNextLine(std::string& line, SeqPos& seqPos)
 {
         while (true) {
                 if (!_ifs && !moveToNextFile())
                         return false;
                 const auto& filename = seqFiles[_currFileIdx - 1];
-                if (!gzgets(_ifs.get(), _lineBuffer.data(), _lineBuffer.size())) {
-                        int status;
-                        const char* message = gzerror(_ifs.get(), &status);
-                        if (status != Z_OK)
-                                throw runtime_error("Cannot read FASTA file " + filename + ": " + message);
+                if (!readChunk(line)) {
                         if (!moveToNextFile())
                                 return false;
                         continue;
                 }
-
-                // Sequence chunks are contiguous in SeqBlock, even for an
-                // unwrapped chromosome. Keep a long header together.
-                line.assign(_lineBuffer.data());
-                if (!line.empty() && line.front() == '>') {
-                        while (line.back() != '\n' && gzgets(_ifs.get(), _lineBuffer.data(), _lineBuffer.size()))
-                                line.append(_lineBuffer.data());
-                }
-                if (!line.empty() && line.back() == '\n')
-                        line.pop_back();
                 if (!line.empty() && line.back() == '\r')
                         line.pop_back();
 

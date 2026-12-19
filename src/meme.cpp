@@ -88,7 +88,7 @@ void MotifContainer::loadMemeMotifs(const string& filename, vector<Motif>& resul
                         }
                         if (backgroundIndex == 4) {
                                 if (!normalize(memeBackground) ||
-                                    *min_element(memeBackground.begin(), memeBackground.end()) <= 0)
+                                    static_cast<float>(*min_element(memeBackground.begin(), memeBackground.end())) <= 0)
                                         throw error("Invalid MEME background frequencies");
                                 readingBackground = false;
                         }

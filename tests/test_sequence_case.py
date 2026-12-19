@@ -68,7 +68,7 @@ class SequenceCaseTest(unittest.TestCase):
                 "hist", "-e", "-t", "3", "-b", "8",
                 "motifs.jaspar", name + ".mf",
             )
-            lines = (self.directory / "hist_group_motif.dat").read_text().splitlines()
+            lines = (self.directory / "hist_group_motif.dat").read_text().split("#")[0].splitlines()
             histograms[name] = [int(line.split()[1]) for line in lines[1:]]
         self.assertEqual(sum(histograms["upper"]), 24)
         self.assertEqual(histograms["lower"], histograms["upper"])

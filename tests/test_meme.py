@@ -77,8 +77,8 @@ class MemeTest(unittest.TestCase):
             histograms = []
             for name in ("test.jaspar", "test.meme"):
                 self.blamm("hist", name, *options)
-                paths = sorted(self.root.glob("hist_*.dat"))
-                self.assertEqual(len(paths), 2)
+                paths = sorted(self.root.glob("hist*.dat"))
+                self.assertEqual(len(paths), 4)
                 histograms.append([path.read_bytes() for path in paths])
                 for path in paths:
                     path.unlink()
@@ -134,6 +134,42 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
                 result = self.blamm("scan", "bad.meme", success=False)
                 self.assertIn("bad.meme:", result.stderr)
                 self.assertFalse((self.root / "occurrences.gff3").exists())
+
+    def test_background_outside_float_range(self):
+        for frequency in ("1e-50", "1e-40"):
+            # The first rounds to zero, the second overflows the FP32 odds ratio.
+            source = HEADER.replace("A 0.4 C 0.3", f"A {frequency} C 0.7") + MOTIFS
+            (self.root / "tiny.meme").write_text(source)
+            for module, flags in [("scan", ("-pt", "0.001")), ("hist", ())]:
+                result = self.blamm(module, "tiny.meme", "--meme-background", *flags, success=False)
+                self.assertIn("background", result.stderr)
+
+    def test_strand_specific_cutoffs_with_asymmetric_background(self):
+        (self.root / "asym.meme").write_text(
+            "MEME version 5\nBackground letter frequencies\nA 0.01 C 0.09 G 0.2 T 0.7\n"
+            "MOTIF test\nletter-probability matrix: w=3\n" + "1 0 0 0\n" * 3)
+        (self.root / "seq.fa.gz").write_bytes(gzip.compress(b">x\nTTTNTTCNTTGNATTNAAA\n"))
+        flags = ("--meme-background", "-pt", "0.0001")
+        hits, thresholds = self.scan("asym.meme", *flags)
+        # AAA and TTT are the best words. On the minus strand TTT alone
+        # has mass 0.7**3, placing the cutoff in the top histogram bin.
+        plus, minus = [float(line.split()[3]) for line in thresholds.splitlines()]
+        self.assertLess(plus, 9)
+        self.assertGreater(minus, 19)
+        self.assertEqual(sorted(int(row.split("\t")[3]) for row in hits), [1, 17])
+        subprocess.run([BINARY, "dict", "seq.fa.gz"], cwd=self.root, check=True, capture_output=True)
+        for options in [(), ("-e",)]:
+            self.blamm("hist", "asym.meme", "--meme-background", *options)
+            reverse = self.root / "hist-rc_seq_test.meme-bg.dat"
+            self.assertTrue(reverse.exists())
+            saved = self.scan("asym.meme", *flags, "--require-precomputed")
+            if not options:
+                self.assertEqual(saved, (hits, thresholds))
+            else:
+                self.assertNotEqual(reverse.read_bytes(), (self.root / "hist_seq_test.meme-bg.dat").read_bytes())
+            reverse.unlink()
+            result = self.blamm("scan", "asym.meme", "-rc", *flags, "--require-precomputed", success=False)
+            self.assertIn(reverse.name, result.stderr)
 
 
 if __name__ == "__main__":
