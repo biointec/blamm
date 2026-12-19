@@ -352,6 +352,10 @@ class FastaInputTest(unittest.TestCase):
         for value in ("0", "-1", "", "2x"):
             (self.root / "settings.cnf").write_text(f"MATRIX_P_TILE_MIN_ZERO_AREA {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+    def test_invalid_pseudocount(self):
+        for value in ("-1", "", "2x", "nan", "inf", "1e90"):
+            (self.root / "settings.cnf").write_text(f"PSEUDOCOUNT {value}\n")
+            self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
 
 if __name__ == "__main__":
     unittest.main()

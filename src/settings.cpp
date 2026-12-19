@@ -64,7 +64,10 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                             !matrix_P_tile_min_zero_area || (iss >> extra))
                                 throw invalid();
                 } else if (key == "PSEUDOCOUNT") {
-                        iss >> pseudocount;
+                        string token;
+                        if (!(iss >> token) || !parseFloat(token, pseudocount) || pseudocount < 0 ||
+                            pseudocount > numeric_limits<float>::max() / 4 || (iss >> extra))
+                                throw invalid();
                 } else if (key == "FLUSHOUTPUT") {
                         iss >> flushOutput;
                 } else {
