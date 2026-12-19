@@ -289,16 +289,19 @@ class FastaInputTest(unittest.TestCase):
         os.link(data, self.root / "hist-rc_genome_two.gnu")
         self.blamm("hist", "motifs.jaspar", "seq.mf", success=False)
         self.assertEqual(data.read_text(), "untouched")
+
     @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
-    def test_failed_species_write(self):
+    def test_failed_dictionary_write(self):
         (self.root / "genome.fa.dict").symlink_to("/dev/full")
         result = self.blamm("dict", "genome.fa", success=False)
         self.assertIn("genome.fa.dict", result.stderr)
+
     @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
-    def test_failed_motif_write(self):
+    def test_failed_plot_script_write(self):
         (self.root / "hist_genome_one.gnu").symlink_to("/dev/full")
         result = self.blamm("hist", "motifs.jaspar", "genome.fa", success=False)
         self.assertIn("hist_genome_one.gnu", result.stderr)
+
     def test_dictionary_tracks_resolved_manifest_files(self):
         other = self.root / "other"
         other.mkdir()
@@ -317,6 +320,7 @@ class FastaInputTest(unittest.TestCase):
         expected = (other / "occurrences.gff3").read_bytes()
         subprocess.run(args, cwd=other, capture_output=True, check=True, timeout=30)
         self.assertEqual((other / "occurrences.gff3").read_bytes(), expected)
+
     def test_dictionary_rejects_impossible_counts(self):
         (self.root / "genome.fa").write_text(">s\nACGTACGT\n")
         self.blamm("dict", "genome.fa")
@@ -325,12 +329,14 @@ class FastaInputTest(unittest.TestCase):
         for counts in ("6\t1\t1\t0", "-1\t3\t3\t3", "1\t1\t1\t1", "18446744073709551615\t9\t0\t0"):
             path.write_text(original.replace("2\t2\t2\t2", counts))
             self.blamm("scan", "--require-precomputed", "motifs.jaspar", "genome.fa", success=False)
+
     def test_invalid_threshold_tokens(self):
         for option in ("-pt", "-rt", "-at"):
             for value in ("abc", "", "1junk", "0.1x", "nan", "-inf", "1e90", "1e-60"):
                 with self.subTest(option=option, value=value):
                     self.blamm("scan", option, value, "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())
+
     def test_invalid_histogram_sizes(self):
         for option in ("-b", "-l"):
             for value in ("-1", "0", "junk", "1.5", "", "18446744073709551616"):
@@ -338,9 +344,11 @@ class FastaInputTest(unittest.TestCase):
                            "genome.fa", success=False)
         self.blamm("hist", "-b", "2147483647", "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse(list(self.root.glob("hist_*")))
+
     def test_empty_histogram_directory(self):
         for command in ("hist", "scan"):
             self.blamm(command, "-H", "", "motifs.jaspar", "genome.fa", success=False)
+
     def test_matrix_dimensions(self):
         for key in ("MATRIX_S_W", "MATRIX_S_H"):
             for value in ("0", "-1", "3x", "1 2", "", "2147483647", "92233720368547758080"):
@@ -348,24 +356,29 @@ class FastaInputTest(unittest.TestCase):
                 for command in [("scan",), ("hist", "-e")]:
                     self.blamm(*command, "-t", "1", "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())
+
     def test_invalid_tile_area(self):
         for value in ("0", "-1", "", "2x"):
             (self.root / "settings.cnf").write_text(f"MATRIX_P_TILE_MIN_ZERO_AREA {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+
     def test_invalid_pseudocount(self):
         for value in ("-1", "", "2x", "nan", "inf", "1e90"):
             (self.root / "settings.cnf").write_text(f"PSEUDOCOUNT {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+
     def test_invalid_flushoutput(self):
         for value in ("-1", "", "2x", "2.0", "1e90"):
             (self.root / "settings.cnf").write_text(f"FLUSHOUTPUT {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+
     def test_histogram_rejects_impossible_bin_counts(self):
         path = self.root / "hist_genome_one.dat"
         for value in ("-1", "0", "1", "16777216", "18446744073709551615"):
             path.write_text(f"{value} 0 1\n0.5 10\n")
             result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram header", result.stderr)
+
     def test_histogram_rejects_negative_and_overflowing_counts(self):
         self.blamm("hist", "motifs.jaspar", "genome.fa")
         path = self.root / "hist_genome_one.dat"
@@ -375,6 +388,7 @@ class FastaInputTest(unittest.TestCase):
             path.write_text("\n".join(rows) + "\n")
             result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram data", result.stderr)
+
     def test_histogram_grid_matches_model(self):
         self.blamm("dict", "genome.fa")
         self.blamm("hist", "motifs.jaspar", "genome.fa")
@@ -387,6 +401,7 @@ class FastaInputTest(unittest.TestCase):
             result = self.blamm("scan", "--require-precomputed", "-pt", "0.3",
                                 "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram score grid", result.stderr)
+
     def test_duplicate_jaspar_identifier(self):
         path = self.root / "motifs.jaspar"
         path.write_text(path.read_text().replace(">two", ">one description"))
@@ -394,6 +409,7 @@ class FastaInputTest(unittest.TestCase):
             result = self.blamm(command, "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Duplicate motif identifier one", result.stderr)
         self.assertFalse(list(self.root.glob("hist_*")))
+
     def test_cluster_buster_requires_complete_matrices(self):
         path = self.root / "motifs.cb"
         for text in (">m\n", ">m\n>n\n1 2 3 4", "> \n1 2 3 4", ">m\n1 2 3",
@@ -403,12 +419,25 @@ class FastaInputTest(unittest.TestCase):
         path.write_bytes(b">one\r\n4 3 2 1\r\n")
         self.blamm("hist", "motifs.cb", "genome.fa")
         self.assertTrue((self.root / "hist_genome_one.dat").exists())
+
     def test_manifest_rejects_unexpected_extra_paths(self):
         path = self.root / "seq.mf"
         path.write_text("group genome.fa missing.fa\n")
         self.blamm("dict", "seq.mf", success=False)
         path.write_text("group genome.fa # comment\n")
         self.blamm("dict", "seq.mf")
+
+    def test_histogram_rejects_changed_positive_counts(self):
+        self.blamm("dict", "genome.fa")
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        path = self.root / "hist_genome_one.dat"
+        rows = path.read_text().splitlines()
+        rows[1] = rows[1].split()[0] + " 42"
+        path.write_text("\n".join(rows) + "\n")
+        result = self.blamm("scan", "--require-precomputed", "-pt", "0.3",
+                            "motifs.jaspar", "genome.fa", success=False)
+        self.assertIn("Incompatible histogram", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

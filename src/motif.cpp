@@ -31,6 +31,7 @@
 
 #include "motif.h"
 #include "parse_number.h"
+#include "count_checksum.h"
 #include "species.h"
 
 using namespace std;
@@ -103,10 +104,14 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
 
         ofs.precision(numeric_limits<float>::max_digits10);
         ofs << numBins << "\t" << minScore << "\t" << maxScore << "\n";
-        for (size_t i = 0; i < numBins; i++)
-                ofs << (0.5 + i) * width + minScore << "\t" << counts[i] << "\n";
+        uLong checksum = 0;
+        for (size_t i = 0; i < numBins; i++) {
+                const size_t count = counts[i];
+                checksum = updateCountChecksum(checksum, count);
+                ofs << (0.5 + i) * width + minScore << "\t" << count << "\n";
+        }
         // A trailing comment keeps the numeric header and bins readable by older tools.
-        ofs << "# BLAMM-v2 " << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
+        ofs << "# BLAMM-v2 " << checksum << ' ' << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
         ofs.close();
         if (!ofs)
                 throw runtime_error("Error writing histogram: " + filename);
@@ -184,6 +189,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         delete [] counts;
         counts = storage;
 
+        uLong checksum = 0;
         bool validGrid = minScore == motif.getMinScore() && maxScore == motif.getMaxScore();
         size_t total = 0;
         for (size_t i = 0; i < numBins; i++) {
@@ -196,6 +202,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
                 const double expected = (0.5 + i) * width + minScore;
                 if (abs(bin - expected) > 5.1e-9 * abs(expected))
                         validGrid = false;
+                checksum = updateCountChecksum(checksum, val);
                 total += val;
                 counts[i] = val;
         }
@@ -203,7 +210,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         getline(ifs >> ws, metadata);
         if (ifs.bad())
                 throw runtime_error("Cannot read histogram: " + filename);
-        const string prefix = "# BLAMM-v2 " + model;
+        const string prefix = "# BLAMM-v2 " + to_string(checksum) + " " + model;
         if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
                 return LoadResult::Incompatible;
         if (!validGrid)
