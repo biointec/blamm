@@ -338,6 +338,9 @@ class FastaInputTest(unittest.TestCase):
                            "genome.fa", success=False)
         self.blamm("hist", "-b", "2147483647", "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse(list(self.root.glob("hist_*")))
+    def test_empty_histogram_directory(self):
+        for command in ("hist", "scan"):
+            self.blamm(command, "-H", "", "motifs.jaspar", "genome.fa", success=False)
 
 if __name__ == "__main__":
     unittest.main()

@@ -778,6 +778,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);
+                        if (histdir.empty())
+                                throw runtime_error("Histogram directory cannot be empty.");
                         if (histdir.back() != '/')
                                 histdir.push_back('/');
                         i++;
