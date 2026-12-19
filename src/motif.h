@@ -24,6 +24,7 @@
 #include <vector>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <cassert>
 #include <map>
 
@@ -46,6 +47,8 @@ private:
         float width;            // width of a bin
 
 public:
+        // Above this limit adjacent bin indices cannot all be represented in FP32.
+        static constexpr size_t maxBins = size_t(1) << std::numeric_limits<float>::digits;
         static constexpr size_t defaultBins = 250;
         static constexpr size_t defaultLength = 10000000;
 

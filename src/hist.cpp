@@ -26,6 +26,7 @@
 #include <functional>
 
 #include "hist.h"
+#include "parse_number.h"
 #include "motif.h"
 #include "sequence.h"
 #include "matrix.h"
@@ -186,10 +187,14 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                         printUsage();
                         exit(EXIT_SUCCESS);
                 } else if (((arg == "-l") || (arg == "--length")) && (i+1 < argc-2)) {
-                        maxLength = atoll(argv[i+1]);
+                        if (!parseSize(argv[i+1], maxLength) || !maxLength ||
+                            maxLength > size_t(numeric_limits<ssize_t>::max()))
+                                throw runtime_error("Histogram length must be a positive integer in range.");
                         i++;
                 } else if (((arg == "-b") || (arg == "--numbins")) && (i+1 < argc-2)) {
-                        numBins = atoll(argv[i+1]);
+                        if (!parseSize(argv[i+1], numBins) || !numBins || numBins > ScoreHistogram::maxBins)
+                                throw runtime_error("Invalid histogram bin count (expected 1 to " +
+                                                    to_string(ScoreHistogram::maxBins) + ").");
                         if (numBins < 2)
                                 numBins = 2;
                         i++;

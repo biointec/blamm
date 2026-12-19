@@ -331,6 +331,13 @@ class FastaInputTest(unittest.TestCase):
                 with self.subTest(option=option, value=value):
                     self.blamm("scan", option, value, "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())
+    def test_invalid_histogram_sizes(self):
+        for option in ("-b", "-l"):
+            for value in ("-1", "0", "junk", "1.5", "", "18446744073709551616"):
+                self.blamm("hist", "-e", "-t", "1", option, value, "motifs.jaspar",
+                           "genome.fa", success=False)
+        self.blamm("hist", "-b", "2147483647", "motifs.jaspar", "genome.fa", success=False)
+        self.assertFalse(list(self.root.glob("hist_*")))
 
 if __name__ == "__main__":
     unittest.main()
