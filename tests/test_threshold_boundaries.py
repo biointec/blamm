@@ -56,6 +56,27 @@ class ThresholdBoundariesTest(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)), "duplicate matches")
         return {key: row.score for key, row in zip(keys, rows)}
 
+    def test_cpu_tiles_vector_groups_and_partial_rows(self):
+        # A 33-row matrix has two complete groups of 16 and one scalar row.
+        # Distinct motif widths force multiple tiles sharing the score buffer.
+        (self.directory / "settings.cfg").write_text(
+            "MATRIX_S_W 31\nMATRIX_S_H_CPU 33\nMATRIX_P_TILE_MIN_ZERO_AREA 16\n"
+        )
+        self.motifs({"m" + str(n): [[100, 0, 0, 0]] * n for n in (3, 7, 17, 26)})
+        seq = list("CGT" * 870)
+        starts = [31 * i + 1 for i in (0, 7, 15, 16, 29, 31, 32, 33, 65, 81)]
+        for start in starts:
+            seq[start:start + 26] = "A" * 26
+        self.sequences("".join(seq))
+        for cutoff in ("1", "0.91"):
+            expected = self.scan(("-s",), "-rt", cutoff)
+            actual = self.scan((), "-rt", cutoff, threads=3)
+            self.assertEqual(expected.keys(), actual.keys())
+            for start in starts:
+                self.assertIn(("m26", start, start + 26, "+"), actual)
+            for key in actual:
+                self.assertAlmostEqual(expected[key], actual[key], delta=1e-4)
+
     def test_backend_matrix_heights(self):
         settings = self.directory / "settings.cfg"
         settings.unlink()

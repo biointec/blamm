@@ -33,7 +33,7 @@ void filterScore(float* R, int m, int n, float* threshold,
         }
 }
 
-void kernel_wrapper(float *d_R, int m, int n, float *d_threshold,
+cudaError_t kernel_wrapper(float *d_R, int m, int n, float *d_threshold,
                     int* d_occIdx, float* d_occScore, int *d_nOcc)
 {
         dim3 threadsPerBlock(32, 32);
@@ -42,4 +42,5 @@ void kernel_wrapper(float *d_R, int m, int n, float *d_threshold,
 
         filterScore<<<numBlocks, threadsPerBlock>>>(d_R, m, n, d_threshold,
                                                     d_occIdx, d_occScore, d_nOcc);
+        return cudaGetLastError();
 }

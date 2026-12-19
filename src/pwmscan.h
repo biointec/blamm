@@ -22,6 +22,8 @@
 #define PWMSCAN_H
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <zlib.h>
@@ -104,8 +106,14 @@ private:
         bool cudaMode;                  // CUDA version
 
         std::mutex myMutex;             // mutex object
-        size_t totMatches;              // total number of matches
-        enum class OutputFormat { Gff3, Bed };
+        std::uint64_t totMatches;       // total number of matches
+        enum class OutputFormat { Gff3, Bed, Counts };
+        struct ScanResults {
+                std::vector<MotifOccurrence> hits;
+                std::vector<std::uint64_t> counts;
+                explicit ScanResults(size_t n) : counts(n) {}
+        };
+        std::vector<std::uint64_t> groupCounts; // one per oriented motif in count mode
         OutputFormat outputFormat = OutputFormat::Gff3;
         std::vector<std::string> gffSeqNames, gffMotifNames;
         bool reportPvalues = false;
@@ -152,7 +160,9 @@ private:
         std::vector<Cutoff> histogramCutoffs(const Species& species, bool requirePrecomputed) const;
         void preparePvalues(const std::vector<Cutoff>& cutoffs);
         void checkOutputPaths(const std::string& motifs, const std::string& sequences) const;
-        void appendOccurrence(std::vector<MotifOccurrence>& occurrences, size_t motifID,
+        void mergeCounts(const ScanResults& results);
+        void writeCounts(const Species& species);
+        void appendOccurrence(ScanResults& results, size_t motifID,
                               size_t speciesID, const SeqPos& pos, float score,
                               const char* window) const;
 
@@ -168,24 +178,19 @@ private:
         void writeOccToDisk(const std::vector<MotifOccurrence>& occurrences);
 
         /**
-         * Write the occurrences to the selected destination
-         * @param occurrences Occurrences to write (COPY)
-         */
-        void writeOccToDiskCopy(const std::vector<MotifOccurrence> occurrences) {
-                writeOccToDisk(occurrences);
-        }
-
-        /**
          * Given a result matrix, extract the PWM occurrences
-         * @param R Result matrix R
-         * @param offset Offset used to generate R = sub(S) * P
+         * @param R Scores for a contiguous group of motif columns
+         * @param tile Columns of P represented in R
+         * @param thresholds Filter thresholds in matrix column order
+         * @param offset Offset of the sequence window
          * @param speciesID Species identifier
          * @param sm Sequence matrix
-         * @param motifOcc Vector containing all motif occurrences (output)
+         * @param results Worker-local occurrences or counts
          */
-        void extractOccurrences(const Matrix& R, size_t offset,
+        void extractOccurrences(const Matrix& R, const MatrixTile& tile,
+                                const std::vector<float>& thresholds, size_t offset,
                                 size_t speciesID, SeqMatrix& sm,
-                                std::vector<MotifOccurrence>& motifOcc);
+                                ScanResults& results);
 
         /**
          * Given a compacted occurrence stream, extract the PWM occurrences
@@ -195,11 +200,13 @@ private:
          * @param occScore Occurrence PWM occScore
          * @param speciesID Species identifier
          * @param sm Sequence matrix
-         * @param motifOcc Vector containing all motif occurrences (output)
+         * @param results Worker-local occurrences or counts
+         * @param flush Submit a full batch and clear the hit buffer for reuse
          */
         void extractOccurrences2(int LDR, const std::map<int, int>& offset_v,
                                  int *occIdx, float *occScore, size_t speciesID,
-                                 SeqMatrix& sm, std::vector<MotifOccurrence>& motifOcc);
+                                 SeqMatrix& sm, ScanResults& results,
+                                 const std::function<void()>& flush);
 
         /**
          * Thread function that does the actual scanning (BLAS algorithm)

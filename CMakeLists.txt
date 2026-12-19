@@ -32,6 +32,19 @@ target_compile_options(blamm PRIVATE
     "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall;-Wextra>"
     "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>")
 
+# Some C++17 libraries provide only integer to_chars. Keep the C++11 fallback.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles([=[
+    #include <charconv>
+    int main() {
+        char buf[64];
+        std::to_chars(buf, buf + sizeof(buf), 1.25, std::chars_format::general, 17);
+    }
+]=] BLAMM_HAVE_FLOAT_TO_CHARS)
+if(BLAMM_HAVE_FLOAT_TO_CHARS)
+    target_compile_definitions(blamm PRIVATE HAVE_FLOAT_TO_CHARS)
+endif()
+
 if(BLAMM_USE_MKL_BATCH)
     target_compile_definitions(blamm PRIVATE HAVE_MKL)
     target_include_directories(blamm SYSTEM PRIVATE "${BLAMM_MKL_INCLUDE_DIR}")

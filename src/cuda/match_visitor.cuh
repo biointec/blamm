@@ -61,12 +61,10 @@ public:
                 int slot = atomicAdd(params_.count, 1);
                 // Overfull batches are discarded and retried by the host.
                 if (slot < params_.capacity) {
-                    int index = motif * params_.height + position;
-                    if constexpr (CandidatesOnly)
-                        index += blockIdx.z * params_.batchStride;
-                    else
+                    if constexpr (!CandidatesOnly)
                         params_.scores[slot] = accum[i];
-                    params_.indices[slot] = index;
+                    params_.indices[slot] = blockIdx.z * params_.batchStride
+                                          + motif * params_.height + position;
                 }
             }
         }
