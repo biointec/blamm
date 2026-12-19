@@ -170,6 +170,8 @@ private:
         std::vector<std::array<double, 4>> PFM;        // counts, including fractional MEME site counts
         std::vector<std::array<float, 4> > PPM;         // position probability matrix
         std::vector<std::array<float, 4> > PWM;         // position weight matrix
+        std::vector<std::array<double, 4>> precisePWM;
+        float scoreError = 0;
         float threshold;                                // occurrence threshold cutoff
         bool revComp;                                   // is this a rev-compl motif
 
@@ -321,6 +323,11 @@ public:
          * @param pattern Pattern to compare against
          */
         float getScore(const std::string& pattern) const;
+
+        // Verify borderline FP32 matches in a common order on the host.
+        void prepareScoreCheck(const std::array<double, 4>& background, double pseudocount);
+        float getScoreError() const { return scoreError; }
+        float checkedScore(const char* window) const;
 
         /**
          * Test whether every base attains its position's maximum PWM weight.

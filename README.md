@@ -143,7 +143,7 @@ Choose one threshold option:
 | `-rt f` | Place the threshold at fraction `f` between each motif's minimum and maximum score |
 | `-at score` | Use the same absolute score threshold for every motif |
 
-Histograms are needed only for `-pt`. If they are stored elsewhere, pass the same `-H` directory to the scan command.
+Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA. Histograms are needed only for `-pt`. If they are stored elsewhere, pass the same `-H` directory to the scan command.
 
 Useful scan options are `-rc` for both strands, `-t` for the worker count, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
 

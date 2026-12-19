@@ -245,7 +245,16 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                                size_t speciesID, const SeqPos& pos, float score,
                                const char* window) const
 {
-        const char strand = motifContainer[motifID].isRevCompl() ? '-' : '+';
+        const Motif& motif = motifContainer[motifID];
+        if (!maxScoreOnly) {
+                const float cutoff = motif.getThreshold();
+                if (abs(score) <= motif.getScoreError() ||
+                    (!allScores && abs(score - cutoff) <= motif.getScoreError()))
+                        score = motif.checkedScore(window);
+                if (!allScores && !(score >= cutoff))
+                        return;
+        }
+        const char strand = motif.isRevCompl() ? '-' : '+';
         const unsigned int index = reportPvalues ? pvalueTables[motifID].index(window) : 0;
         occurrences.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
                                  strand, score, index);
@@ -297,7 +306,8 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
                 return 0.0f;
         if (allScores)
                 return -numeric_limits<float>::infinity();
-        return motif.getThreshold();
+        // Include possible ties in both CPU and CUDA candidate lists.
+        return motif.getThreshold() - motif.getScoreError();
 }
 
 void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
@@ -394,7 +404,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                                         thisScore = m.getThreshold();
                                 } else {
                                         thisScore = m.getScore(pattern);
-                                        if (!allScores && !(thisScore >= m.getThreshold()))
+                                        if (!(thisScore >= getMatrixThreshold(m)))
                                                 continue;
                                 }
 
@@ -971,6 +981,10 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 ++i;
                         }
                 }
+
+                if (!maxScoreOnly)
+                        for (auto& motif : motifContainer)
+                                motif.prepareScoreCheck(motifContainer.getPreciseBackground(), settings.pseudocount);
 
                 // Prepare immutable output metadata before starting this group's workers.
                 if (reportPvalues) {

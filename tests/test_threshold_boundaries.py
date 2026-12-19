@@ -156,6 +156,18 @@ class ThresholdBoundariesTest(unittest.TestCase):
                     self.assertIn("range [0..1]", result.stderr)
                     self.assertFalse((self.directory / "occurrences.gff3").exists())
 
+    def test_exact_zero_absolute_threshold(self):
+        # The A odds are 5/3 and 3/5. Their product is exactly one.
+        self.sequences("N".join(base * 24 for base in "ACGT"))
+        a, b = [1, 1, 0, 0], [2, 4, 4, 4]
+        self.motifs({"tie": [a] * 12 + [b] * 12,
+                     "below": [a] * 12 + [b] * 11 + [[1999999, 4000000, 4000000, 4000000]]})
+        for mode in MODES:
+            hits = self.scan(mode, "-at", "0")
+            self.assertEqual(hits["tie", 0, 24, "+"], 0)
+            self.assertNotIn(("below", 0, 24, "+"), hits)
+            self.assertNotIn(("tie", 0, 24, "+"), self.scan(mode, "-at", "1e-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

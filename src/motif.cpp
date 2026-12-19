@@ -429,6 +429,45 @@ float Motif::getScore(const std::string& pattern) const
         return score;
 }
 
+void Motif::prepareScoreCheck(const array<double, 4>& background, double pseudocount)
+{
+        precisePWM.resize(size());
+        double magnitude = 0, conversion = 0;
+        for (size_t i = 0; i < size(); ++i) {
+                const double total = accumulate(PFM[i].begin(), PFM[i].end(), 4 * pseudocount);
+                double largest = 0, error = 0;
+                for (size_t b = 0; b < 4; ++b) {
+                        const double bg = background[revComp ? 3 - b : b];
+                        const double weight = log2((PFM[i][b] + pseudocount) / total / bg);
+                        precisePWM[i][b] = weight;
+                        largest = max(largest, abs(double(PWM[i][b])));
+                        error = max(error, abs(weight - PWM[i][b]));
+                }
+                magnitude += largest;
+                conversion += error;
+        }
+        // A one-hot window contributes one rounded weight per position.
+        // Bound both the weight error and any order of FP32 addition.
+        const double nu = size() * numeric_limits<float>::epsilon() / 2.0;
+        scoreError = nu >= 1 ? numeric_limits<float>::infinity() :
+                nextafterf(conversion + magnitude * nu / (1 - nu), numeric_limits<float>::infinity());
+}
+
+float Motif::checkedScore(const char* window) const
+{
+        double score = 0, magnitude = 0;
+        for (size_t pos = 0; pos < size(); ++pos) {
+                const size_t i = revComp ? size() - pos - 1 : pos;
+                const double weight = precisePWM[i][char2idx(window[i])];
+                score += weight;
+                magnitude += abs(weight);
+        }
+        // Cancellation of opposite log odds can leave a double-precision
+        // residual. Preserve the inclusive zero boundary for those ties.
+        const double residual = numeric_limits<double>::epsilon() * (size() + 2) * magnitude;
+        return abs(score) <= residual ? 0.0f : static_cast<float>(score);
+}
+
 bool Motif::hasMaximumScore(const std::string& pattern) const
 {
         if (pattern.size() < size())
