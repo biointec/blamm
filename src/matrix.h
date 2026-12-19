@@ -148,6 +148,8 @@ private:
 #else
                 delete [] data;
 #endif
+                // resize() can fail to allocate a replacement.
+                data = nullptr;
         }
 
 public:
