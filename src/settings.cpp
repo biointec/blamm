@@ -60,7 +60,9 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                         if (!readSize(iss, dimension) || !dimension || (iss >> extra))
                                 throw invalid();
                 } else if (key == "MATRIX_P_TILE_MIN_ZERO_AREA") {
-                        iss >> matrix_P_tile_min_zero_area;
+                        if (!readSize(iss, matrix_P_tile_min_zero_area) ||
+                            !matrix_P_tile_min_zero_area || (iss >> extra))
+                                throw invalid();
                 } else if (key == "PSEUDOCOUNT") {
                         iss >> pseudocount;
                 } else if (key == "FLUSHOUTPUT") {

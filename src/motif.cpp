@@ -717,7 +717,7 @@ void MotifContainer::generateMatrixTiles(size_t tileMinZeroArea)
                 for (const auto& it : matrixTiles) {
                         auto res = findBestSplit(it);
 
-                        if (keepSplit(res, tileMinZeroArea)) {
+                        if (it.colEnd - it.colStart > 1 && keepSplit(res, tileMinZeroArea)) {
                                 // keep the split
                                 didSomething = true;
                                 newTiles.push_back(res.first);

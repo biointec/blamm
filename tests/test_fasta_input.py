@@ -348,6 +348,10 @@ class FastaInputTest(unittest.TestCase):
                 for command in [("scan",), ("hist", "-e")]:
                     self.blamm(*command, "-t", "1", "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())
+    def test_invalid_tile_area(self):
+        for value in ("0", "-1", "", "2x"):
+            (self.root / "settings.cnf").write_text(f"MATRIX_P_TILE_MIN_ZERO_AREA {value}\n")
+            self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
 
 if __name__ == "__main__":
     unittest.main()
