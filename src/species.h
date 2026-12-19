@@ -36,6 +36,7 @@ private:
         std::string name;                       // name of the species
         std::set<std::string> fastaFiles;       // fastaFiles
 
+        std::string savedSource;                // source identity at counting time
         std::array<size_t, 4> nuclCounts;       // nucleotide counts ACGT
         size_t totSeqLen;                       // total sequence length
 
@@ -75,6 +76,9 @@ public:
 
         // Identify the ordered inputs sampled by an empirical histogram.
         std::string sourceStamp() const;
+        bool matchesSource(const Species& current) const {
+                return !savedSource.empty() && savedSource == current.sourceStamp();
+        }
 
         /**
          * Add a sequence fasta file to this species

@@ -24,6 +24,7 @@
 #include <vector>
 #include <array>
 #include <atomic>
+#include <limits>
 #include <cassert>
 #include <map>
 
@@ -46,6 +47,8 @@ private:
         float width;            // width of a bin
 
 public:
+        // Above this limit adjacent bin indices cannot all be represented in FP32.
+        static constexpr size_t maxBins = size_t(1) << std::numeric_limits<float>::digits;
         static constexpr size_t defaultBins = 250;
         static constexpr size_t defaultLength = 10000000;
 
@@ -154,7 +157,7 @@ public:
          */
         enum class LoadResult { Missing, Incompatible, Loaded };
         LoadResult loadHistogram(const std::string& filename, const std::string& model,
-                                 const std::string& sample);
+                                 const std::string& sample, const Motif& motif);
 };
 
 // ============================================================================
@@ -167,13 +170,16 @@ private:
         std::vector<std::array<double, 4>> PFM;        // counts, including fractional MEME site counts
         std::vector<std::array<float, 4> > PPM;         // position probability matrix
         std::vector<std::array<float, 4> > PWM;         // position weight matrix
+        std::vector<std::array<double, 4>> precisePWM;
+        std::vector<std::array<bool, 4>> maximumBases;
+        float scoreError = 0;
         float threshold;                                // occurrence threshold cutoff
         bool revComp;                                   // is this a rev-compl motif
 
 public:
         void computeTheoreticalSpectrum(size_t numBins,
                                         const std::array<float, 4>& background,
-                                        std::map<float, float>& spectrum) const;
+                                        std::map<long long, double>& spectrum) const;
 
         /**
          * Default constructor
@@ -319,10 +325,17 @@ public:
          */
         float getScore(const std::string& pattern) const;
 
+        // Verify borderline FP32 matches in a common order on the host.
+        void prepareScoreCheck(const std::array<double, 4>& background, double pseudocount);
+        float getScoreError() const { return scoreError; }
+        float checkedScore(const char* window) const;
+
         /**
          * Test whether every base attains its position's maximum PWM weight.
          * This also accepts ties, without a floating-point sum comparison.
          */
+        void prepareMaximumBases(const std::array<double, 4>& background, double pseudocount);
+        bool isMaximumBase(size_t pos, size_t base) const { return maximumBases[pos][base]; }
         bool hasMaximumScore(const std::string& pattern) const;
 
         /**

@@ -40,6 +40,7 @@
 #endif
 
 #include "pwmscan.h"
+#include "parse_number.h"
 #include "sequence.h"
 #include "species.h"
 
@@ -244,7 +245,16 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                                size_t speciesID, const SeqPos& pos, float score,
                                const char* window) const
 {
-        const char strand = motifContainer[motifID].isRevCompl() ? '-' : '+';
+        const Motif& motif = motifContainer[motifID];
+        if (!maxScoreOnly) {
+                const float cutoff = motif.getThreshold();
+                if (abs(score) <= motif.getScoreError() ||
+                    (!allScores && abs(score - cutoff) <= motif.getScoreError()))
+                        score = motif.checkedScore(window);
+                if (!allScores && !(score >= cutoff))
+                        return;
+        }
+        const char strand = motif.isRevCompl() ? '-' : '+';
         const unsigned int index = reportPvalues ? pvalueTables[motifID].index(window) : 0;
         occurrences.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
                                  strand, score, index);
@@ -296,7 +306,8 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
                 return 0.0f;
         if (allScores)
                 return -numeric_limits<float>::infinity();
-        return motif.getThreshold();
+        // Include possible ties in both CPU and CUDA candidate lists.
+        return motif.getThreshold() - motif.getScoreError();
 }
 
 void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
@@ -393,7 +404,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                                         thisScore = m.getThreshold();
                                 } else {
                                         thisScore = m.getScore(pattern);
-                                        if (!allScores && !(thisScore >= m.getThreshold()))
+                                        if (!(thisScore >= getMatrixThreshold(m)))
                                                 continue;
                                 }
 
@@ -698,7 +709,7 @@ vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomp
                 const string filename = histdir + motifContainer.histogramName(species.getName(), motif) + ".dat";
                 const string model = motifContainer.histogramModel(motif, settings.pseudocount);
                 ScoreHistogram hist;
-                const auto status = hist.loadHistogram(filename, model, sample);
+                const auto status = hist.loadHistogram(filename, model, sample, motif);
                 if (status == ScoreHistogram::LoadResult::Loaded) {
                         result.push_back(hist.getScoreCutoff(pvalue));
                         continue;
@@ -759,18 +770,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         cudaMode = true;
                 } else if (((arg == "-at") || (arg == "--absthreshold")) && (i+1 < argc-2)) {
                         absThSpecified = true;
-                        absThreshold = atof(argv[i+1]);
+                        if (!parseFloat(argv[i+1], absThreshold))
+                                throw runtime_error("The absolute threshold must be a finite number.");
                         i++;
                 } else if (((arg == "-rt") || (arg == "--relthreshold")) && (i+1 < argc-2)) {
                         relThSpecified = true;
-                        relThreshold = atof(argv[i+1]);
-                        if (!isfinite(relThreshold) || (relThreshold < 0.0) || (relThreshold > 1.0))
+                        if (!parseFloat(argv[i+1], relThreshold, 1.0) || relThreshold < 0.0)
                                 throw runtime_error("The relative threshold should be in range [0..1].");
                         i++;
                 } else if (((arg == "-pt") || (arg == "--pthreshold")) && (i+1 < argc-2)) {
                         pvalueSpecified = true;
-                        pvalue = atof(argv[i+1]);
-                        if (!isfinite(pvalue) || (pvalue < 0.0) || (pvalue > 1.0))
+                        if (!parseFloat(argv[i+1], pvalue, 1.0) || pvalue < 0.0)
                                 throw runtime_error("The p-value should be in range [0..1].");
                         i++;
                 } else if (((arg == "-t") || (arg == "--numthreads")) && (i+1 < argc-2)) {
@@ -778,6 +788,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         i++;
                 } else if (((arg == "-H") || (arg == "--histdir")) && (i+1 < argc-2)) {
                         histdir = string(argv[i+1]);
+                        if (histdir.empty())
+                                throw runtime_error("Histogram directory cannot be empty.");
                         if (histdir.back() != '/')
                                 histdir.push_back('/');
                         i++;
@@ -840,6 +852,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Scanning only the forward strand of the input sequence(s)" << endl;
         }
 
+        settings.validateMatrices(motifContainer.getMaxMotifLen(), motifContainer.size());
         // compute the matrix tiles
         motifContainer.generateMatrixTiles(settings.matrix_P_tile_min_zero_area);
 
@@ -864,14 +877,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Using " << numDevices << " GPU devices" << endl;
 
                 // CUDA indices, cuBLAS dimensions, and the occurrence counter are signed ints.
-                const size_t maxInt = numeric_limits<int>::max();
                 const size_t height = settings.matrix_S_h;
-                if (!height || !settings.matrix_S_w || height > maxInt / 4 ||
-                    !motifContainer.size() ||
-                    motifContainer.size() > maxInt / 2 / height ||
-                    motifContainer.getMaxMotifLen() > maxInt / 4 / motifContainer.size() ||
-                    settings.matrix_S_w > maxInt / (4 * height) ||
-                    motifContainer.getMaxMotifLen() - 1 > maxInt / (4 * height) - settings.matrix_S_w)
+                if (motifContainer.size() > size_t(numeric_limits<int>::max()) / 2 / height)
                         throw runtime_error("CUDA matrix dimensions exceed the supported range");
 
                 const char* backendEnv = getenv("BLAMM_CUDA_BACKEND");
@@ -974,6 +981,10 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 ++i;
                         }
                 }
+
+                if (!maxScoreOnly)
+                        for (auto& motif : motifContainer)
+                                motif.prepareScoreCheck(motifContainer.getPreciseBackground(), settings.pseudocount);
 
                 // Prepare immutable output metadata before starting this group's workers.
                 if (reportPvalues) {

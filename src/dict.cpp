@@ -23,6 +23,7 @@
 #include "dict.h"
 #include "sequence.h"
 #include "species.h"
+#include "output_paths.h"
 
 using namespace std;
 
@@ -75,6 +76,7 @@ Dictionary::Dictionary(int argc, char ** argv)
         const string dictFilename = input + ".dict";
         SpeciesContainer species;
         species.prepare(input, SpeciesContainer::DictionaryMode::Rebuild);
+        OutputPaths(species, input).add(dictFilename);
         species.write(dictFilename);
 
         cout << "Done!  Dictionary written to " << dictFilename << endl;

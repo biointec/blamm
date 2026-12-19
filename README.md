@@ -115,7 +115,7 @@ blamm dict hg38.fa.gz
 blamm hist motifs.jaspar hg38.fa.gz
 ```
 
-The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. BLAMM checks the manifest and source file timestamps before reusing a dictionary. Each new histogram ends with a comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. BLAMM checks the manifest and the identity, size and timestamps of each FASTA file before reusing a dictionary. Older dictionaries without file identities are rebuilt in memory. Run `blamm dict` again before using `--require-precomputed`. Regenerate saved histograms after upgrading to the corrected integer score grid. Both file types include a checksum of their counts to detect accidental changes. Each new histogram ends with a `BLAMM-v2` comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
 
 A scan treats incompatible histograms and older files without this metadata as missing and computes theoretical replacements in memory. Use `scan --require-precomputed` to stop before writing output if required files are missing or incompatible. This is especially useful for empirical histograms. Regenerate those files with `hist -e` after upgrading or changing the input.
 
@@ -143,7 +143,7 @@ Choose one threshold option:
 | `-rt f` | Place the threshold at fraction `f` between each motif's minimum and maximum score |
 | `-at score` | Use the same absolute score threshold for every motif |
 
-Histograms are needed only for `-pt`. If they are stored elsewhere, pass the same `-H` directory to the scan command.
+Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA. Histograms are needed only for `-pt`. If they are stored elsewhere, pass the same `-H` directory to the scan command.
 
 Useful scan options are `-rc` for both strands, `-t` for the worker count, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
 

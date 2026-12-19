@@ -98,6 +98,37 @@ class HistogramTest(unittest.TestCase):
                             else:
                                 self.assertGreater(threshold, 0.0)
 
+    def test_complementary_background_preserves_theoretical_bins(self):
+        (self.directory / "motifs.jaspar").write_text(
+            ">m\nA [ 86 15 71 10 ]\nC [ 67 37 36 49 ]\nG [ 59 78 31 52 ]\nT [ 9 14 16 91 ]\n")
+        for sequence in ("ACGT", "AACGTT"):
+            (self.directory / "sequences.fa").write_text(">seq\n" + sequence + "\n")
+            self.run_blamm("hist", "motifs.jaspar", "sequences.mf")
+            plus, minus = [(self.directory / f"{prefix}_group_m.dat").read_text().split("#")[0]
+                           for prefix in ("hist", "hist-rc")]
+            self.assertEqual(plus, minus)
+
+    def test_fractional_theoretical_counts_preserve_requested_length(self):
+        for length in (1, 3, 17, 10000001):
+            counts = self.histogram_counts("-l", str(length))
+            self.assertEqual(sum(counts), length)
+            self.run_blamm("scan", "-pt", "0.5", "-t", "1", "--require-precomputed",
+                           "motifs.jaspar", "sequences.mf")
+
+    def test_long_theoretical_histogram_retains_score_variation(self):
+        # A adds one unit above the other bases. Under the uniform
+        # background the number of such increments is Binomial(n, 1/4).
+        for n in (501, 1024):
+            (self.directory / "long.cb").write_text(">long\n" + "4 1 1 1\n" * n)
+            self.run_blamm("hist", "long.cb", "sequences.mf")
+            path = self.directory / "hist_group_long.dat"
+            rows = path.read_text().splitlines()[1:-1]
+            counts = [int(row.split()[1]) for row in rows]
+            self.assertEqual(sum(counts), 10000000)
+            self.assertGreater(sum(count > 0 for count in counts), 10)
+            mean = sum(i * count for i, count in enumerate(counts)) / sum(counts)
+            self.assertAlmostEqual(mean, len(counts) / 4, delta=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

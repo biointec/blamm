@@ -23,6 +23,7 @@
 
 #include <iostream>
 #include <cassert>
+#include <new>
 #include <vector>
 #include <config.h>
 #include <cstring>
@@ -132,6 +133,8 @@ private:
         void allocateMemory() {
 #ifdef HAVE_MKL
                 data = (float*)mkl_malloc(rows*cols*sizeof(float), 64);
+                if (!data)
+                        throw std::bad_alloc();
 #else
                 data = new float[rows*cols];
 #endif
@@ -148,6 +151,8 @@ private:
 #else
                 delete [] data;
 #endif
+                // resize() can fail to allocate a replacement.
+                data = nullptr;
         }
 
 public:

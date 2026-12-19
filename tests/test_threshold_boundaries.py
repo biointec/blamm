@@ -84,11 +84,12 @@ class ThresholdBoundariesTest(unittest.TestCase):
         self.sequences(sequence)
         self.motifs({
             "near": [[1000000, 999999, 0, 0]] * 80,
+            "rounded": [[100000000, 99999999, 0, 0]] * 80,
             "tied": [[100, 100, 0, 0]] * 80,
             "constant": [[1, 1, 1, 1]] * 80,
         })
         expected = set()
-        for name, allowed in (("near", "A"), ("tied", "AC"), ("constant", "ACGT")):
+        for name, allowed in (("near", "A"), ("rounded", "A"), ("tied", "AC"), ("constant", "ACGT")):
             for pos in range(len(sequence) - 79):
                 window = sequence[pos:pos + 80]
                 for strand, pattern in (("+", window), ("-", window.translate(
@@ -145,16 +146,28 @@ class ThresholdBoundariesTest(unittest.TestCase):
                 self.assertIn("no observations", result.stderr)
                 self.assertNotIn("Wrote ", result.stdout)
 
-    def test_nonfinite_relative_and_pvalue_thresholds_are_rejected(self):
+    def test_invalid_relative_and_pvalue_thresholds_are_rejected(self):
         self.sequences("ACGT")
         self.motifs({"motif": [[4, 3, 2, 1]]})
         for flag in ("-rt", "-pt"):
-            for value in ("nan", "inf", "-inf"):
+            for value in ("nan", "inf", "-inf", "1.00000001"):
                 with self.subTest(flag=flag, value=value):
                     result = self.run_blamm("scan", flag, value, "-t", "1",
                                             "motifs.jaspar", "sequences.mf", success=False)
                     self.assertIn("range [0..1]", result.stderr)
                     self.assertFalse((self.directory / "occurrences.gff3").exists())
+
+    def test_exact_zero_absolute_threshold(self):
+        # The A odds are 5/3 and 3/5. Their product is exactly one.
+        self.sequences("N".join(base * 24 for base in "ACGT"))
+        a, b = [1, 1, 0, 0], [2, 4, 4, 4]
+        self.motifs({"tie": [a] * 12 + [b] * 12,
+                     "below": [a] * 12 + [b] * 11 + [[1999999, 4000000, 4000000, 4000000]]})
+        for mode in MODES:
+            hits = self.scan(mode, "-at", "0")
+            self.assertEqual(hits["tie", 0, 24, "+"], 0)
+            self.assertNotIn(("below", 0, 24, "+"), hits)
+            self.assertNotIn(("tie", 0, 24, "+"), self.scan(mode, "-at", "1e-8"))
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <cmath>
 #include <iostream>
 #include <algorithm>
@@ -29,6 +30,8 @@
 #include <cctype>
 
 #include "motif.h"
+#include "parse_number.h"
+#include "count_checksum.h"
 #include "species.h"
 
 using namespace std;
@@ -101,10 +104,14 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
 
         ofs.precision(numeric_limits<float>::max_digits10);
         ofs << numBins << "\t" << minScore << "\t" << maxScore << "\n";
-        for (size_t i = 0; i < numBins; i++)
-                ofs << (0.5 + i) * width + minScore << "\t" << counts[i] << "\n";
+        uLong checksum = 0;
+        for (size_t i = 0; i < numBins; i++) {
+                const size_t count = counts[i];
+                checksum = updateCountChecksum(checksum, count);
+                ofs << (0.5 + i) * width + minScore << "\t" << count << "\n";
+        }
         // A trailing comment keeps the numeric header and bins readable by older tools.
-        ofs << "# BLAMM-v1 " << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
+        ofs << "# BLAMM-v2 " << checksum << ' ' << model << (sample.empty() ? " theoretical-grid2" : " empirical" + sample) << "\n";
         ofs.close();
         if (!ofs)
                 throw runtime_error("Error writing histogram: " + filename);
@@ -131,20 +138,35 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
             << label << "\' with boxes\n";
 
         ofs.close();
+        if (!ofs)
+                throw runtime_error("Error writing plot script: " + filename);
 }
 
 void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& background,
                                     size_t length)
 {
-        map<float, float> spectrum;
+        map<long long, double> spectrum;
         motif.computeTheoreticalSpectrum(numBins, background, spectrum);
-        // Different spectrum scores can map to the same histogram bin.
+        // Round cumulative tail counts, so fractional contributions are
+        // carried into the next bin and the total is exactly length.
+        long double total = 0;
         for (const auto& entry : spectrum)
-                addObservation(entry.first, length * entry.second);
+                total += entry.second;
+        long double tail = 0;
+        size_t assigned = 0;
+        for (auto it = spectrum.rbegin(); it != spectrum.rend(); ++it) {
+                const size_t bin = it->first <= 0 ? 0 : min<size_t>(it->first, numBins - 1);
+                tail += it->second;
+                const size_t target = it->first == spectrum.begin()->first ? length :
+                        min(length, static_cast<size_t>(round(length * tail / total)));
+                counts[bin].fetch_add(target - assigned);
+                assigned = target;
+        }
 }
 
 ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
-                                                         const string& model, const string& sample)
+                                                         const string& model, const string& sample,
+                                                         const Motif& motif)
 {
         ifstream ifs(filename.c_str());
         if (!ifs) {
@@ -153,26 +175,46 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
                 throw runtime_error("Cannot read histogram: " + filename);
         }
 
-        if (!(ifs >> numBins >> minScore >> maxScore) || !numBins || maxScore < minScore)
+        // Each bin requires at least a center, a count and two separators.
+        ifs.seekg(0, ios::end);
+        const streamoff bytes = ifs.tellg();
+        ifs.seekg(0);
+        if (!readSize(ifs, numBins) || numBins < 2 || numBins > maxBins ||
+            bytes / 4 < static_cast<streamoff>(numBins) ||
+            !(ifs >> minScore >> maxScore) || !isfinite(minScore) || !isfinite(maxScore) ||
+            !isfinite(maxScore - minScore) || maxScore < minScore)
                 throw runtime_error("Invalid histogram header: " + filename);
         width = (maxScore - minScore) / (float)numBins;
-        if (counts != NULL)
-                delete [] counts;
-        counts = new std::atomic<size_t>[numBins];
+        auto* storage = new std::atomic<size_t>[numBins];
+        delete [] counts;
+        counts = storage;
 
+        uLong checksum = 0;
+        bool validGrid = minScore == motif.getMinScore() && maxScore == motif.getMaxScore();
+        size_t total = 0;
         for (size_t i = 0; i < numBins; i++) {
-                float bin; size_t val;
-                if (!(ifs >> bin >> val))
+                double bin;
+                size_t val;
+                if (!(ifs >> bin) || !isfinite(bin) || !readSize(ifs, val) ||
+                    val > numeric_limits<size_t>::max() - total)
                         throw runtime_error("Invalid histogram data: " + filename);
+                // Centers are serialized with nine significant digits.
+                const double expected = (0.5 + i) * width + minScore;
+                if (abs(bin - expected) > 5.1e-9 * abs(expected))
+                        validGrid = false;
+                checksum = updateCountChecksum(checksum, val);
+                total += val;
                 counts[i] = val;
         }
         string metadata;
         getline(ifs >> ws, metadata);
         if (ifs.bad())
                 throw runtime_error("Cannot read histogram: " + filename);
-        const string prefix = "# BLAMM-v1 " + model;
-        if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
+        const string prefix = "# BLAMM-v2 " + to_string(checksum) + " " + model;
+        if (metadata != prefix + " theoretical-grid2" && metadata != prefix + " empirical" + sample)
                 return LoadResult::Incompatible;
+        if (!validGrid)
+                throw runtime_error("Invalid histogram score grid: " + filename);
         return LoadResult::Loaded;
 }
 
@@ -324,54 +366,42 @@ unsigned int PvalueTable::index(const char* window) const
 }
 
 void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& background,
-                                       map<float, float>& spectrum) const
+                                       map<long long, double>& spectrum) const
 {
-        // compute linear transformation of PWM scores and round to nearest int
-        float minS = getMinScore();
-        float maxS = getMaxScore();
-
-        // A constant-score motif puts all probability at a single score.
-        if (minS == maxS) {
-                spectrum.clear();
-                spectrum[minS] = 1.0f;
+        spectrum.clear();
+        const double lo = getMinScore(), hi = getMaxScore();
+        if (lo == hi) {
+                spectrum[0] = 1.0;
                 return;
         }
 
-        float range = maxS - minS;
-
-        float a = (float)numBins / range;
-        float b = -a*minS / (float)size();
-
-        std::vector<std::array<int, 4> > PWMInt(size());
-        for (size_t p = 0; p < size(); p++)
-                for (size_t k = 0; k < 4; k++)
-                        PWMInt[p][k] = (int)round(a*PWM[p][k]+b);
-
-        // compute the p-value spectrum
-        vector<map<int, float> > nbocc(size());
-
-        // initializes the map at position 0
-        for (size_t k = 0; k < 4; k++)
-                nbocc[0][PWMInt[0][k]] += background[k];
-
-        // computes PDF values
-        for (size_t pos = 1; pos < size(); pos++) {
-                for (const auto& it : nbocc[pos-1]) {
-                        for (size_t k = 0; k < 4; k++) {
-                                int score = it.first + PWMInt[pos][k];
-                                nbocc[pos][score] += nbocc[pos-1][it.first] * background[k];
-                        }
+        // Rounding each row directly to the output grid can turn every
+        // weight into zero on long motifs. Allow at least eight grid steps
+        // per position on average, then bin the completed sums only once.
+        const double scale = max(numBins, 8 * size()) / (hi - lo);
+        vector<double> current(1, 1.0), next;
+        for (size_t pos = 0; pos < size(); ++pos) {
+                // Use canonical order but keep reference-base probabilities.
+                const auto& row = PWM[revComp ? size() - pos - 1 : pos];
+                const double minimum = *min_element(row.begin(), row.end());
+                array<size_t, 4> delta;
+                for (size_t b = 0; b < 4; ++b)
+                        delta[b] = llround((row[b] - minimum) * scale);
+                next.assign(current.size() + *max_element(delta.begin(), delta.end()), 0.0);
+                for (size_t k = 0; k < 4; ++k) {
+                        const size_t base = revComp ? 3 - k : k;
+                        for (size_t j = 0; j < current.size(); ++j)
+                                next[j + delta[base]] += current[j] * background[base];
                 }
+                current.swap(next);
         }
 
-        // generate the actual spectrum in the original score range
-        spectrum.clear();
-        for (const auto& it : nbocc[size()-1]) {
-                //cout << it.first << "\t";
-                float score = ((float)it.first - size()*b)/a;
-                //cout << score << endl;
-                spectrum.insert(make_pair(score, it.second));
-        }
+        // Row rounding also moves the maximum. Anchor both ends of the
+        // integer grid to the actual extrema before merging probability mass.
+        const size_t span = current.size() - 1;
+        for (size_t i = 0; i <= span; ++i)
+                if (current[i] > 0)
+                        spectrum[(i * numBins + span / 2) / span] += current[i];
 }
 
 void Motif::PFM2PWM(array<float, 4> bgProb, float pseudoCount)
@@ -417,6 +447,60 @@ float Motif::getScore(const std::string& pattern) const
         return score;
 }
 
+void Motif::prepareScoreCheck(const array<double, 4>& background, double pseudocount)
+{
+        precisePWM.resize(size());
+        double magnitude = 0, conversion = 0;
+        for (size_t i = 0; i < size(); ++i) {
+                const double total = accumulate(PFM[i].begin(), PFM[i].end(), 4 * pseudocount);
+                double largest = 0, error = 0;
+                for (size_t b = 0; b < 4; ++b) {
+                        const double bg = background[revComp ? 3 - b : b];
+                        const double weight = log2((PFM[i][b] + pseudocount) / total / bg);
+                        precisePWM[i][b] = weight;
+                        largest = max(largest, abs(double(PWM[i][b])));
+                        error = max(error, abs(weight - PWM[i][b]));
+                }
+                magnitude += largest;
+                conversion += error;
+        }
+        // A one-hot window contributes one rounded weight per position.
+        // Bound both the weight error and any order of FP32 addition.
+        const double nu = size() * numeric_limits<float>::epsilon() / 2.0;
+        scoreError = nu >= 1 ? numeric_limits<float>::infinity() :
+                nextafterf(conversion + magnitude * nu / (1 - nu), numeric_limits<float>::infinity());
+}
+
+float Motif::checkedScore(const char* window) const
+{
+        double score = 0, magnitude = 0;
+        for (size_t pos = 0; pos < size(); ++pos) {
+                const size_t i = revComp ? size() - pos - 1 : pos;
+                const double weight = precisePWM[i][char2idx(window[i])];
+                score += weight;
+                magnitude += abs(weight);
+        }
+        // Cancellation of opposite log odds can leave a double-precision
+        // residual. Preserve the inclusive zero boundary for those ties.
+        const double residual = numeric_limits<double>::epsilon() * (size() + 2) * magnitude;
+        return abs(score) <= residual ? 0.0f : static_cast<float>(score);
+}
+
+void Motif::prepareMaximumBases(const array<double, 4>& background, double pseudocount)
+{
+        // Row normalization and log2 preserve rank. Compare odds before
+        // converting weights to FP32, which can merge distinct maxima.
+        maximumBases.resize(size());
+        for (size_t i = 0; i < size(); ++i) {
+                array<double, 4> odds;
+                for (size_t b = 0; b < 4; ++b)
+                        odds[b] = (PFM[i][b] + pseudocount) / background[revComp ? 3 - b : b];
+                const double best = *max_element(odds.begin(), odds.end());
+                for (size_t b = 0; b < 4; ++b)
+                        maximumBases[i][b] = best - odds[b] <= 4 * numeric_limits<double>::epsilon() * best;
+        }
+}
+
 bool Motif::hasMaximumScore(const std::string& pattern) const
 {
         if (pattern.size() < size())
@@ -424,7 +508,7 @@ bool Motif::hasMaximumScore(const std::string& pattern) const
 
         for (size_t i = 0; i < size(); i++) {
                 size_t j = char2idx(pattern[i]);
-                if (j >= 4 || PWM[i][j] != *max_element(PWM[i].begin(), PWM[i].end()))
+                if (j >= 4 || !isMaximumBase(i, j))
                         return false;
         }
         return true;
@@ -432,7 +516,7 @@ bool Motif::hasMaximumScore(const std::string& pattern) const
 
 float Motif::getMaxScore() const
 {
-        float maxScore = 0.0f;
+        double maxScore = 0.0;
 
         for (auto& pos : PWM) {
                 float maxAC = max<float>(pos[0], pos[1]);
@@ -445,7 +529,7 @@ float Motif::getMaxScore() const
 
 float Motif::getMinScore() const
 {
-        float minScore = 0.0f;
+        double minScore = 0.0;
 
         for (auto& pos : PWM) {
                 float minAC = min<float>(pos[0], pos[1]);
@@ -539,8 +623,11 @@ void MotifContainer::load(const string& filename, bool loadPermutations, bool us
         if (allMotifs.empty())
                 throw runtime_error("No motifs found in " + filename);
 
-        // copy the temporary allmotifs structure to motifs
+        // Each identifier must unambiguously name one output and one model.
+        set<string> identifiers;
         for (const auto& motif : allMotifs) {
+                if (!identifiers.insert(motif.getName()).second)
+                        throw runtime_error("Duplicate motif identifier " + motif.getName() + " in " + filename);
                 if (memeFormat || loadPermutations || !motif.isPermutation()) {
                         motifs.push_back(motif);
                 }
@@ -586,25 +673,32 @@ void MotifContainer::loadCBMotifs(const std::string& filename,
         if (!ifs)
                 throw runtime_error("Could not open file: " + filename);
 
-        while (ifs.good()) {
-                string temp;
-                getline(ifs, temp);
-                if (temp.empty())
+        string line;
+        while (getline(ifs, line)) {
+                if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                if (line.find_first_not_of(" \t") == string::npos)
                         continue;
-                if (temp.front() == '>') {      // add a new motif
-                        motifs.push_back(Motif(temp.substr(1)));
+                if (line.front() == '>') {
+                        if (line.find_first_not_of(" \t", 1) == string::npos ||
+                            (!motifs.empty() && !motifs.back().size()))
+                                throw runtime_error("Empty Cluster-Buster motif or identifier in " + filename);
+                        motifs.emplace_back(line.substr(1));
                         continue;
                 }
 
-                if (motifs.empty())
-                        throw runtime_error("Incorrect motif file format: " + filename);
-
-                istringstream iss(temp);
-                size_t A, C, G, T;
-                iss >> A >> C >> G >> T;
-
-                motifs.back().addCharacter({A, C, G, T});
+                istringstream row(line);
+                array<size_t, 4> counts;
+                string extra;
+                for (auto& count : counts)
+                        if (!readSize(row, count))
+                                throw runtime_error("Invalid Cluster-Buster counts in " + filename);
+                if (motifs.empty() || (row >> extra))
+                        throw runtime_error("Invalid Cluster-Buster row in " + filename);
+                motifs.back().addCharacter(counts);
         }
+        if (ifs.bad() || (!motifs.empty() && !motifs.back().size()))
+                throw runtime_error("Incomplete Cluster-Buster motif in " + filename);
 
         sort(motifs.begin(), motifs.end());
 }
@@ -715,7 +809,7 @@ void MotifContainer::generateMatrixTiles(size_t tileMinZeroArea)
                 for (const auto& it : matrixTiles) {
                         auto res = findBestSplit(it);
 
-                        if (keepSplit(res, tileMinZeroArea)) {
+                        if (it.colEnd - it.colStart > 1 && keepSplit(res, tileMinZeroArea)) {
                                 // keep the split
                                 didSomething = true;
                                 newTiles.push_back(res.first);
@@ -789,16 +883,16 @@ void MotifContainer::generateMatrix(const Species& species,
         // fill the matrix
         col2MotifID.clear();
         for (size_t i = 0; i < motifs.size(); i++) {
-                // fill in the forward motif
-                const Motif& fwd = motifs[i];
+                Motif& fwd = motifs[i];
+                if (maxScoreOnly)
+                        fwd.prepareMaximumBases(preciseBackground, pseudoCount);
                 for (size_t j = 0; j < fwd.size(); j++) {
-                        float maxWeight = *max_element(fwd[j].begin(), fwd[j].end());
                         for (size_t o = 0; o < 4; o++) {
                                 // At relative threshold 1, use an exact mismatch
                                 // count instead of summing rounded PWM weights.
                                 // Keep the original PWM for reporting scores.
                                 P(4*j+o, i) = maxScoreOnly ?
-                                        (fwd[j][o] == maxWeight ? 0.0f : -1.0f) : fwd[j][o];
+                                        (fwd.isMaximumBase(j, o) ? 0.0f : -1.0f) : fwd[j][o];
                         }
                 }
                 col2MotifID.push_back(i);
