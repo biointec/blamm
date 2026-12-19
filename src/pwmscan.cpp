@@ -842,6 +842,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Scanning only the forward strand of the input sequence(s)" << endl;
         }
 
+        settings.validateMatrices(motifContainer.getMaxMotifLen(), motifContainer.size());
         // compute the matrix tiles
         motifContainer.generateMatrixTiles(settings.matrix_P_tile_min_zero_area);
 
@@ -866,14 +867,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 cout << "Using " << numDevices << " GPU devices" << endl;
 
                 // CUDA indices, cuBLAS dimensions, and the occurrence counter are signed ints.
-                const size_t maxInt = numeric_limits<int>::max();
                 const size_t height = settings.matrix_S_h;
-                if (!height || !settings.matrix_S_w || height > maxInt / 4 ||
-                    !motifContainer.size() ||
-                    motifContainer.size() > maxInt / 2 / height ||
-                    motifContainer.getMaxMotifLen() > maxInt / 4 / motifContainer.size() ||
-                    settings.matrix_S_w > maxInt / (4 * height) ||
-                    motifContainer.getMaxMotifLen() - 1 > maxInt / (4 * height) - settings.matrix_S_w)
+                if (motifContainer.size() > size_t(numeric_limits<int>::max()) / 2 / height)
                         throw runtime_error("CUDA matrix dimensions exceed the supported range");
 
                 const char* backendEnv = getenv("BLAMM_CUDA_BACKEND");

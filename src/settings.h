@@ -42,6 +42,7 @@ public:
          * Default constructor
          */
         Settings();
+        void validateMatrices(size_t length, size_t motifs) const;
         static size_t parseThreadCount(const char* value);
 
         /**

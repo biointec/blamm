@@ -19,6 +19,7 @@
  ***************************************************************************/
 
 #include "settings.h"
+#include "parse_number.h"
 
 #include <string>
 #include <fstream>
@@ -48,22 +49,16 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                 string line;
                 getline(ifs, line);
 
-                // skip empty lines
-                if (line.empty())
+                istringstream iss(line.substr(0, line.find('#')));
+                string key, extra;
+                if (!(iss >> key))
                         continue;
+                auto invalid = [&]() { return runtime_error("Invalid " + key + " in settings.cnf"); };
 
-                // skip comment lines
-                if (line[0] == '#')
-                        continue;
-
-                istringstream iss(line);
-                string key;
-                iss >> key;
-
-                if (key == "MATRIX_S_W") {
-                        iss >> matrix_S_w;
-                } else if (key == "MATRIX_S_H") {
-                        iss >> matrix_S_h;
+                if (key == "MATRIX_S_W" || key == "MATRIX_S_H") {
+                        size_t& dimension = key == "MATRIX_S_W" ? matrix_S_w : matrix_S_h;
+                        if (!readSize(iss, dimension) || !dimension || (iss >> extra))
+                                throw invalid();
                 } else if (key == "MATRIX_P_TILE_MIN_ZERO_AREA") {
                         iss >> matrix_P_tile_min_zero_area;
                 } else if (key == "PSEUDOCOUNT") {
@@ -74,6 +69,17 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                         cerr << "WARNING: settings.cnf contains unknown key: " << key << endl;
                 }
         }
+}
+
+void Settings::validateMatrices(size_t length, size_t motifs) const
+{
+        // S includes the overlap. Check products by division before allocating
+        // S, P and R or narrowing their indices to signed BLAS integers.
+        const size_t limit = numeric_limits<int>::max();
+        const size_t columns = limit / 4 / matrix_S_h;
+        if (!length || !motifs || matrix_S_w > columns || length - 1 > columns - matrix_S_w ||
+            length > limit / 4 / motifs || motifs > limit / matrix_S_h)
+                throw runtime_error("Matrix dimensions exceed the supported range in settings.cnf");
 }
 
 size_t Settings::parseThreadCount(const char* value)

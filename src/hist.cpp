@@ -243,8 +243,10 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 }
 
         // compute the matrix tiles (only for empirical)
-        if (empirical)
+        if (empirical) {
+                settings.validateMatrices(motifContainer.getMaxMotifLen(), motifContainer.size());
                 motifContainer.generateMatrixTiles(settings.matrix_P_tile_min_zero_area);
+        }
 
         cout << "Using " << numThreads << " thread(s)" << endl;
 

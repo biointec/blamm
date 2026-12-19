@@ -341,6 +341,13 @@ class FastaInputTest(unittest.TestCase):
     def test_empty_histogram_directory(self):
         for command in ("hist", "scan"):
             self.blamm(command, "-H", "", "motifs.jaspar", "genome.fa", success=False)
+    def test_matrix_dimensions(self):
+        for key in ("MATRIX_S_W", "MATRIX_S_H"):
+            for value in ("0", "-1", "3x", "1 2", "", "2147483647", "92233720368547758080"):
+                (self.root / "settings.cnf").write_text(f"{key} {value}\n")
+                for command in [("scan",), ("hist", "-e")]:
+                    self.blamm(*command, "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+        self.assertFalse((self.root / "PWMthresholds.txt").exists())
 
 if __name__ == "__main__":
     unittest.main()
