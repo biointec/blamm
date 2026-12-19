@@ -42,6 +42,7 @@ void Histogram::printUsage() const
 
         cout << " [options]\n";
         cout << "  -e\t--empirical\tcompute empirical histograms\n";
+        cout << "  -q\t--quiet\t\tsuppress progress and routine messages\n";
         cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
         cout << "  -h\t--help\t\tdisplay help message\n\n";
 
@@ -51,6 +52,8 @@ void Histogram::printUsage() const
         cout << "  -l\t--length\tlength of sequence data to analyze [default = 10000000]\n\n";
 
         cout << " [file_options]\n";
+        cout << "      \t--config FILE\tread settings only from FILE\n";
+        cout << "      \t--no-config\tuse built-in settings without reading a file\n";
         cout << "  -H\t--histdir\toutput directory for the histogram file(s) [default = .]\n\n";
 
         cout << " motifs.input accepts JASPAR (.jaspar) or MEME DNA motifs (.meme).\n\n";
@@ -179,6 +182,7 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
         }
 
         bool useMemeBackground = false;
+        bool quiet = false;
         // process optional arguments
         for (int i = 2; i < argc-2; i++) {
                 string arg(argv[i]);
@@ -186,6 +190,10 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 if ((arg == "-h") || (arg == "--help")) {
                         printUsage();
                         exit(EXIT_SUCCESS);
+                } else if (arg == "-q" || arg == "--quiet") {
+                        quiet = true;
+                } else if (settings.parseConfigOption(i, argc-2, argv)) {
+                        continue;
                 } else if (((arg == "-l") || (arg == "--length")) && (i+1 < argc-2)) {
                         if (!parseSize(argv[i+1], maxLength) || !maxLength ||
                             maxLength > size_t(numeric_limits<ssize_t>::max()))
@@ -218,6 +226,9 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
                 }
         }
 
+        if (quiet)
+                cout.rdbuf(nullptr);
+        settings.load();
         cout << "Welcome to blamm -- histogram module" << endl;
 
         string motifFilename = string(argv[argc-2]);
@@ -235,6 +246,8 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
         OutputPaths paths(speciesContainer, argv[argc-1]);
         paths.protect(string(argv[argc-1]) + ".dict");
         paths.protect(motifFilename);
+        if (!settings.configPath().empty())
+                paths.protect(settings.configPath());
         for (const auto& species : speciesContainer)
                 for (const auto& motif : motifContainer) {
                         const string base = histdir + motifContainer.histogramName(species.getName(), motif);

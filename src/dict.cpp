@@ -34,6 +34,7 @@ void Dictionary::printUsage() const
              << "and generate a sequence dictionary file\n\n";
 
         cout << " [options]\n";
+        cout << "  -q\t--quiet\t\tsuppress progress and routine messages\n";
         cout << "  -h\t--help\t\tdisplay help message\n\n";
 
         cout << " sequences.input accepts FASTA (.fa, .fasta, .fna, .fas, optionally .gz)\n";
@@ -57,19 +58,23 @@ Dictionary::Dictionary(int argc, char ** argv)
                 exit(EXIT_FAILURE);
         }
 
-        // process optional arguments
+        bool quiet = false;
         for (int i = 2; i < argc-1; i++) {
                 string arg(argv[i]);
 
                 if ((arg == "-h") || (arg == "--help")) {
                         printUsage();
                         exit(EXIT_SUCCESS);
+                } else if (arg == "-q" || arg == "--quiet") {
+                        quiet = true;
                 } else {
                         printUsage();
                         exit(EXIT_FAILURE);
                 }
         }
 
+        if (quiet)
+                cout.rdbuf(nullptr);
         cout << "Welcome to blamm -- dictionary module" << endl;
 
         const string input(argv[argc-1]);

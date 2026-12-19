@@ -12,6 +12,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Added
 
+- Workflow options to redirect or skip the scan threshold table, ignore saved histograms, select or disable settings files and suppress routine messages. See [Running in a workflow](README.md#running-in-a-workflow).
 - MEME DNA motif input for `scan` and `hist`. Use `--meme-background` to score matches and calculate probabilities using the frequencies in the motif file.
 - Direct FASTA and gzip-compressed FASTA input for `scan`, `dict` and `hist`. Scans compute missing dictionaries and theoretical score histograms in memory, so a single command can scan a genome.
 - Scan output to stdout with `-o -` and gzip compression with `-z` or a `.gz` filename. Both options work with GFF3 and BED6.

@@ -94,6 +94,61 @@ class FastaInputTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertTrue(all(row.startswith("new\t") for row in rows))
 
+    def test_ignore_saved_histograms(self):
+        flags = ("-pt", "0.3")
+        expected = self.scan("genome.fa", *flags)
+        self.blamm("hist", "-e", "-b", "3", "-t", "2", "motifs.jaspar", "genome.fa")
+        self.assertNotEqual(self.scan("genome.fa", *flags)[1], expected[1])
+        self.assertEqual(self.scan("genome.fa", *flags, "--no-histograms"), expected)
+        (self.root / "hist_genome_one.dat").write_text("invalid histogram\n")
+        self.assertEqual(self.scan("genome.fa", *flags, "--no-histograms"), expected)
+        for conflict in [("-H", "saved"), ("--require-precomputed",)]:
+            result = self.blamm("scan", *flags, "--no-histograms", *conflict,
+                                "motifs.jaspar", "genome.fa", success=False)
+            self.assertIn("--no-histograms", result.stderr)
+
+    def test_config_selection_and_quiet(self):
+        inputs = ("motifs.jaspar", "genome.fa")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 0\n")
+        config = self.root / "job settings.cfg"
+        config.write_text("PSEUDOCOUNT 1\nMATRIX_S_H_CPU 8\n")
+        result = self.blamm("dict", "-q", "genome.fa")
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+        for command in ("hist", "scan"):
+            result = self.blamm(command, "--quiet", "--config", config.name, *inputs)
+            self.assertEqual((result.stdout, result.stderr), ("", ""))
+            self.blamm(command, "--config", "missing.cfg", *inputs, success=False)
+            self.blamm(command, "--no-config", "--config", config.name, *inputs, success=False)
+            self.blamm(command, "--config", *inputs, success=False)
+        result = self.blamm("scan", "--config", config.name, "-pt", "0.3",
+                            "--require-precomputed", *inputs)
+        self.assertIn("MATRIX_S_H_CPU = 8;", result.stdout)
+        for command in ("hist", "scan"):
+            self.blamm(command, "--no-config", *inputs)
+        result = self.blamm("scan", "--no-config", "--require-precomputed", "-pt", "0.3", *inputs)
+        self.assertIn("MATRIX_S_H_CPU = 128;", result.stdout)
+        config.write_text("UNKNOWN_SETTING 1\n")
+        result = self.blamm("scan", "--config", config.name, "-q", *inputs)
+        self.assertIn("WARNING", result.stderr)
+        config.write_text("MATRIX_S_W 0\n")
+        result = self.blamm("scan", "--config", config.name, "-q", *inputs, success=False)
+        self.assertIn(config.name, result.stderr)
+
+    def test_config_and_threshold_paths_protected(self):
+        inputs = ("motifs.jaspar", "genome.fa")
+        config = self.root / "custom.cfg"
+        config.write_text("MATRIX_S_W 8\n")
+        os.link(config, self.root / "hist_genome_one.dat")
+        self.blamm("hist", "--config", config.name, *inputs, success=False)
+        self.assertFalse((self.root / "hist_genome_one.gnu").exists())
+        for flags in [("-o", config.name), ("--thresholds-output", config.name),
+                      ("--thresholds-output", "genome.fa"), ("--thresholds-output", "motifs.jaspar"),
+                      ("--thresholds-output", "results.tsv", "-o", "./results.tsv")]:
+            self.blamm("scan", "--config", config.name, *flags, *inputs, success=False)
+        self.assertEqual(config.read_text(), "MATRIX_S_W 8\n")
+        self.assertEqual((self.root / "genome.fa").read_bytes(), FASTA)
+        self.assertFalse((self.root / "occurrences.gff3").exists())
+
     def test_mixed_manifest_and_multiple_gzip_members(self):
         data = b">third\nACGT"
         (self.root / "third.fa.gz").write_bytes(gzip.compress(data[:-2]) + gzip.compress(data[-2:]))

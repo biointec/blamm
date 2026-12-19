@@ -83,6 +83,51 @@ class ScanOutputTest(unittest.TestCase):
 
     def test_threshold_write_detects_file_size_limit(self):
         self.assert_output_failure(self.scan(limit=1), "PWMthresholds.txt")
+        flags = ("--thresholds-output", "job.tsv", "--quiet")
+        self.assert_output_failure(self.scan(mode=flags, limit=1), "job.tsv")
+
+    def test_quiet_pipe_without_thresholds(self):
+        default = self.directory / "PWMthresholds.txt"
+        for mode in [(), ("-f", "bed"), ("--count",)]:
+            expected = self.scan(mode=mode, output="-")
+            self.assertEqual(expected.returncode, 0, expected.stderr)
+            default.unlink()
+            default.mkdir()
+            result = self.scan(mode=(*mode, "--quiet", "--no-thresholds-output"), output="-")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(sorted(result.stdout.splitlines()), sorted(expected.stdout.splitlines()))
+            default.rmdir()
+
+    def test_custom_thresholds_and_conflicting_options(self):
+        flags = ("--thresholds-output", "cuts.tsv")
+        self.assertEqual(self.scan().returncode, 0)
+        default = self.directory / "PWMthresholds.txt"
+        expected = default.read_bytes()
+        default.write_text("unrelated")
+        result = self.scan(mode=flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.directory / "cuts.tsv").read_bytes(), expected)
+        self.assertEqual(default.read_text(), "unrelated")
+        for mode in [(*flags, "--no-thresholds-output"), ("--no-thresholds-output", *flags),
+                     ("--thresholds-output", "--no-thresholds-output"),
+                     (*flags, *flags), ("--thresholds-output", "-"), ("--thresholds-output", "")]:
+            self.assert_output_failure(self.scan(mode=mode), "--thresholds-output")
+
+    def test_parallel_scans_have_independent_outputs(self):
+        def command(name, threshold):
+            return [str(BINARY), "scan", "-t", "2", "-q", "--count", "-at", threshold,
+                    "--thresholds-output", name + ".cuts", "-o", name + ".tsv",
+                    "motifs.jaspar", "large.mf"]
+
+        with subprocess.Popen(command("all", "-100"), cwd=self.directory) as first, \
+             subprocess.Popen(command("none", "100"), cwd=self.directory) as second:
+            self.assertEqual(first.wait(timeout=30), 0)
+            self.assertEqual(second.wait(timeout=30), 0)
+        self.assertFalse((self.directory / "PWMthresholds.txt").exists())
+        for name, threshold, count in [("all", "-100", "1199"), ("none", "100", "0")]:
+            self.assertEqual((self.directory / (name + ".cuts")).read_text().split()[3], threshold)
+            self.assertEqual((self.directory / (name + ".tsv")).read_text().split()[-1], count)
 
     def test_successful_output(self):
         result = self.scan()
