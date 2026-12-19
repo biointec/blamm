@@ -20,6 +20,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <cmath>
 #include <iostream>
 #include <algorithm>
@@ -561,8 +562,11 @@ void MotifContainer::load(const string& filename, bool loadPermutations, bool us
         if (allMotifs.empty())
                 throw runtime_error("No motifs found in " + filename);
 
-        // copy the temporary allmotifs structure to motifs
+        // Each identifier must unambiguously name one output and one model.
+        set<string> identifiers;
         for (const auto& motif : allMotifs) {
+                if (!identifiers.insert(motif.getName()).second)
+                        throw runtime_error("Duplicate motif identifier " + motif.getName() + " in " + filename);
                 if (memeFormat || loadPermutations || !motif.isPermutation()) {
                         motifs.push_back(motif);
                 }

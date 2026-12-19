@@ -387,6 +387,13 @@ class FastaInputTest(unittest.TestCase):
             result = self.blamm("scan", "--require-precomputed", "-pt", "0.3",
                                 "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram score grid", result.stderr)
+    def test_duplicate_jaspar_identifier(self):
+        path = self.root / "motifs.jaspar"
+        path.write_text(path.read_text().replace(">two", ">one description"))
+        for command in ("scan", "hist"):
+            result = self.blamm(command, "motifs.jaspar", "genome.fa", success=False)
+            self.assertIn("Duplicate motif identifier one", result.stderr)
+        self.assertFalse(list(self.root.glob("hist_*")))
 
 if __name__ == "__main__":
     unittest.main()
