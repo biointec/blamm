@@ -86,6 +86,23 @@ class CudaBackendsTest(unittest.TestCase):
             self.run_blamm(backend, "scan", "-c", "-rc", "-t", "2", *flags, "motifs.jaspar", "direct.fa.gz")
             self.assertEqual(annotated_hits(), expected)
 
+    def test_dense_output_reuses_writer_buffers(self):
+        # Fill all four writer slots, reuse them, then flush a partial batch.
+        sequence = "ACGT" * 45001
+        (self.root / "dense.fa").write_text(">dense\n" + sequence + "\n")
+        (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 250\nMATRIX_S_H_GPU 256\n")
+        self.run_blamm("auto", "scan", "-c", "-rc", "-t", "4", "-rt", "0",
+                       "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
+        seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
+        with gzip.open(self.root / "dense.bed.gz", "rt") as output:
+            for line in output:
+                seq, start, end, motif, score, strand = line.rstrip().split("\t")
+                self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
+                seen[strand][int(start)] += 1
+        for counts in seen.values():
+            self.assertEqual(counts.count(1), len(sequence))
+
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
         self.assertIn("fused FP32" if FUSED else "cuBLAS FP32", result.stdout)

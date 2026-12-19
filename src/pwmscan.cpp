@@ -19,6 +19,10 @@
  ***************************************************************************/
 
 #include <iostream>
+#include <cstdio>
+#ifdef HAVE_FLOAT_TO_CHARS
+#include <charconv>
+#endif
 #include <fstream>
 #include <iomanip>
 #include <thread>
@@ -273,46 +277,95 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                                  strand, score, index);
 }
 
-void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
+static void appendInteger(string& data, size_t value)
 {
-        const MotifContainer& mc = motifContainer;
-        const SpeciesContainer& sc = speciesContainer;
+#ifdef HAVE_FLOAT_TO_CHARS
+        char digits[numeric_limits<size_t>::digits10 + 1];
+        auto result = to_chars(digits, digits + sizeof(digits), value);
+        data.append(digits, result.ptr);
+#else
+        data += to_string(value);
+#endif
+}
 
-        // produce a string outside the mutex
-        ostringstream oss;
-        if (outputFormat == OutputFormat::Gff3)
-                oss.precision(numeric_limits<float>::max_digits10);
+template<class T>
+static void appendScore(string& data, T value)
+{
+        // Match defaultfloat with enough significant digits to round-trip.
+        const int precision = numeric_limits<T>::max_digits10;
+        char digits[64];
+#ifdef HAVE_FLOAT_TO_CHARS
+        auto result = to_chars(digits, digits + sizeof(digits), value, chars_format::general, precision);
+        if (result.ec != errc())
+                throw runtime_error("Cannot format match score");
+        data.append(digits, result.ptr);
+#else
+        int n = snprintf(digits, sizeof(digits), "%.*g", precision, double(value));
+        if (n < 0 || size_t(n) >= sizeof(digits))
+                throw runtime_error("Cannot format match score");
+        data.append(digits, n);
+#endif
+}
+
+void PWMScan::writeOccToDisk(const vector<MotifOccurrence>& occurrences)
+{
+        if (occurrences.empty())
+                return;
+        // Flush only at record boundaries. Long identifiers can make a
+        // small batch of hits much larger than its in-memory coordinates.
+        const size_t chunk = 256 * 1024;
+        string data;
+        data.reserve(min(occurrences.size(), chunk / 80) * 80);
+        size_t rows = 0;
         for (const auto& o : occurrences) {
-                const auto& m = mc[o.getMotifID()];
+                const auto& m = motifContainer[o.getMotifID()];
                 const size_t start = o.getSequencePos(), end = start + m.size();
                 if (outputFormat == OutputFormat::Gff3) {
-                        oss << gffSeqNames[o.getSequenceID()] << "\tblamm\tnucleotide_motif\t"
-                            << start + 1 << '\t' << end << '\t';
+                        data += gffSeqNames[o.getSequenceID()];
+                        data += "\tblamm\tnucleotide_motif\t";
+                        appendInteger(data, start + 1);
+                        data += '\t';
+                        appendInteger(data, end);
+                        data += '\t';
                         if (isfinite(o.getScore()))
-                                oss << o.getScore();
+                                appendScore(data, o.getScore());
                         else
-                                oss << '.';
-                        oss << '\t' << o.getStrand() << "\t.\tName=" << gffMotifNames[o.getMotifID()];
-                        if (reportPvalues)
-                                oss << ";pvalue=" << setprecision(numeric_limits<double>::max_digits10)
-                                    << pvalueTables[o.getMotifID()].probability(o.getPvalueIndex())
-                                    << setprecision(numeric_limits<float>::max_digits10);
-                        oss << '\n';
+                                data += '.';
+                        data += '\t';
+                        data += o.getStrand();
+                        data += "\t.\tName=";
+                        data += gffMotifNames[o.getMotifID()];
+                        if (reportPvalues) {
+                                data += ";pvalue=";
+                                appendScore(data, pvalueTables[o.getMotifID()].probability(o.getPvalueIndex()));
+                        }
                 } else {
                         const auto& range = bedScoreRanges[o.getMotifID()];
                         const double relative = range.max > range.min ?
                                 (o.getScore() - range.min) / (range.max - range.min) : 0.0;
                         const long score = lround(1000 * min(1.0, max(0.0, relative)));
-                        oss << sc[o.getSpeciesID()].getSeqNames()[o.getSequenceID()] << '\t'
-                            << start << '\t' << end << '\t' << m.getName() << '\t'
-                            << score << '\t' << o.getStrand() << '\n';
+                        data += speciesContainer[o.getSpeciesID()].getSeqNames()[o.getSequenceID()];
+                        data += '\t';
+                        appendInteger(data, start);
+                        data += '\t';
+                        appendInteger(data, end);
+                        data += '\t';
+                        data += m.getName();
+                        data += '\t';
+                        appendInteger(data, score);
+                        data += '\t';
+                        data += o.getStrand();
+                }
+                data += '\n';
+                ++rows;
+                if (data.size() >= chunk || &o == &occurrences.back()) {
+                        lock_guard<mutex> lock(myMutex);
+                        totMatches += rows;
+                        writeOutput(data);
+                        data.clear();
+                        rows = 0;
                 }
         }
-
-        const string data = oss.str();
-        lock_guard<mutex> lock(myMutex);
-        totMatches += occurrences.size();
-        writeOutput(data);
 }
 
 float PWMScan::getMatrixThreshold(const Motif& motif) const
@@ -363,7 +416,8 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
 
 void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                                   int *occIdx, float *occScore, size_t speciesID,
-                                  SeqMatrix& sm, vector<MotifOccurrence>& motifOcc)
+                                  SeqMatrix& sm, vector<MotifOccurrence>& motifOcc,
+                                  const function<void()>& flush)
 {
         int idx = 0;
         for (const auto& it: offset_v) {
@@ -393,6 +447,8 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                                 thisScore = occScore[idx];
                         }
                         appendOccurrence(motifOcc, motifIdx, speciesID, seqPos, thisScore, window);
+                        if (motifOcc.size() >= 65536)
+                                flush();
                 }
         }
 }
@@ -625,8 +681,23 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         map<int, int> offset_v;
 
-        vector<future<void> > outputTask(numThreadsPerDevice);
-        size_t currOutputTask = 0;
+        // A writer owns its batch until its future completes. Recycle the
+        // buffers in order and apply backpressure when all slots are busy.
+        const size_t writers = min(4, numThreadsPerDevice);
+        vector<vector<MotifOccurrence>> pending(writers);
+        vector<future<void>> tasks(writers);
+        size_t next = 0;
+        const function<void()> flush = [&]() {
+                if (occurrences.empty())
+                        return;
+                if (tasks[next].valid())
+                        tasks[next].get();
+                occurrences.swap(pending[next]);
+                occurrences.clear();
+                tasks[next] = async(launch::async, &PWMScan::writeOccToDisk,
+                                    this, cref(pending[next]));
+                next = (next + 1) % writers;
+        };
 
         // Batch independent offsets to amortize kernel launches and count
         // readbacks. The packed (offset, motif, row) index must fit in an int.
@@ -690,28 +761,20 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         if ((!fp16 && cublasGetVector(nOcc, sizeof(float), d_occScore, 1, occScore, 1) != CUBLAS_STATUS_SUCCESS) ||
                             cublasGetVector(nOcc, sizeof(int), d_occIdx, 1, occIdx, 1) != CUBLAS_STATUS_SUCCESS)
                                 throw runtime_error("Cannot retrieve CUDA occurrences");
-                        extractOccurrences2(h, offset_v, occIdx, occScore, speciesID, sm, occurrences);
+                        extractOccurrences2(h, offset_v, occIdx, occScore, speciesID, sm, occurrences, flush);
                         offset_v.clear();
                         nOcc = 0;
                         if (cudaMemset(d_nOcc, 0, sizeof(int)) != cudaSuccess)
                                 throw runtime_error("Cannot reset CUDA occurrence count");
                 }
 
-                // write the output to disk
-                if (outputTask[currOutputTask].valid())
-                        outputTask[currOutputTask].get();
-                outputTask[currOutputTask] = async(launch::async, &PWMScan::writeOccToDiskCopy, this, occurrences);
-                currOutputTask = (currOutputTask + 1) % numThreadsPerDevice;
-
-                occurrences.clear();
-
                 progInd.printMessage(seqBatch.getProgressPerc());
         }
 
-        // wait for all output to be written
-        for (size_t i = 0; i < outputTask.size(); i++)
-                if (outputTask[i].valid())
-                        outputTask[i].get();
+        flush();
+        for (auto& task : tasks)
+                if (task.valid())
+                        task.get();
 
         delete [] occIdx;
         delete [] occScore;

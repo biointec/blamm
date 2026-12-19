@@ -22,6 +22,7 @@
 #define PWMSCAN_H
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <zlib.h>
@@ -168,14 +169,6 @@ private:
         void writeOccToDisk(const std::vector<MotifOccurrence>& occurrences);
 
         /**
-         * Write the occurrences to the selected destination
-         * @param occurrences Occurrences to write (COPY)
-         */
-        void writeOccToDiskCopy(const std::vector<MotifOccurrence> occurrences) {
-                writeOccToDisk(occurrences);
-        }
-
-        /**
          * Given a result matrix, extract the PWM occurrences
          * @param R Result matrix R
          * @param offset Offset used to generate R = sub(S) * P
@@ -195,11 +188,13 @@ private:
          * @param occScore Occurrence PWM occScore
          * @param speciesID Species identifier
          * @param sm Sequence matrix
-         * @param motifOcc Vector containing all motif occurrences (output)
+         * @param motifOcc Current batch of motif occurrences (output)
+         * @param flush Submit a full batch and clear motifOcc for reuse
          */
         void extractOccurrences2(int LDR, const std::map<int, int>& offset_v,
                                  int *occIdx, float *occScore, size_t speciesID,
-                                 SeqMatrix& sm, std::vector<MotifOccurrence>& motifOcc);
+                                 SeqMatrix& sm, std::vector<MotifOccurrence>& motifOcc,
+                                 const std::function<void()>& flush);
 
         /**
          * Thread function that does the actual scanning (BLAS algorithm)
