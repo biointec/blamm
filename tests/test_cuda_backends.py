@@ -1,5 +1,6 @@
 """Run: python3 tests/test_cuda_backends.py /path/to/blamm [--without-fused]."""
 
+from collections import Counter
 import gzip
 import os
 import pathlib
@@ -86,6 +87,26 @@ class CudaBackendsTest(unittest.TestCase):
         for backend in (["cublas", "fused"] if FUSED else ["cublas"]):
             self.run_blamm(backend, "scan", "-c", "-rc", "-t", "2", *flags, "motifs.jaspar", "direct.fa.gz")
             self.assertEqual(annotated_hits(), expected)
+
+    def test_count_matches_gff3(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+        for backend in (["cublas", "fused", "fp16"] if FUSED else ["cublas"]):
+            for flags in [("-pt", "0.0001"), ("-rt", "0")]:
+                with self.subTest(backend=backend, flags=flags):
+                    self.scan(backend, *flags)
+                    hits = Counter((r.motif, r.strand) for r in read_matches(self.root))
+                    self.scan(backend, "--count", *flags)
+                    rows = (self.root / "counts.tsv").read_text().splitlines()[1:]
+                    names = set()
+                    for row in rows:
+                        group, motif, forward, reverse, total = row.split("\t")
+                        names.add(motif)
+                        self.assertEqual(group, "group")
+                        self.assertEqual(int(forward), hits[motif, "+"])
+                        self.assertEqual(int(reverse), hits[motif, "-"])
+                        self.assertEqual(int(total), int(forward) + int(reverse))
+                    self.assertEqual(len(names), 131)
+                    self.assertEqual(len(rows), len(names))
 
     def test_dense_output_reuses_writer_buffers(self):
         # Fill all four writer slots, reuse them, then flush a partial batch.

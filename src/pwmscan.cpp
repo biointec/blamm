@@ -70,6 +70,7 @@ void PWMScan::printUsage() const
         cout << "  -s\t--simple\tenable simple (slower) scan algorithm\n";
         cout << "  -c\t--cuda\t\tenable the CUDA scan algorithm\n";
         cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n";
+        cout << "      \t--count\t\twrite per-group, per-motif strand counts to counts.tsv or -o FILE\n";
         cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n";
         cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
         cout << "      \t--require-precomputed\trequire compatible dictionaries and histograms\n\n";
@@ -108,6 +109,16 @@ void PWMScan::selectOutputFormat(string format)
                 gzipOutput = true;
                 name.resize(name.size() - 3);
         }
+        if (outputFormat == OutputFormat::Counts) {
+                if (!infer)
+                        throw runtime_error("--count cannot be combined with --format.");
+                if (reportPvalues)
+                        throw runtime_error("--count cannot be combined with --pvalues.");
+                if (outputFilename.empty())
+                        outputFilename = gzipOutput ? "counts.tsv.gz" : "counts.tsv";
+                return;
+        }
+
         const auto dot = name.find_last_of('.');
         if (infer && dot != string::npos)
                 format = name.substr(dot + 1);
@@ -155,6 +166,8 @@ void PWMScan::openOutput()
         }
         if (outputFormat == OutputFormat::Gff3)
                 writeOutput("##gff-version 3\n");
+        else if (outputFormat == OutputFormat::Counts)
+                writeOutput("group\tmotif\tforward\treverse\ttotal\n");
 }
 
 void PWMScan::writeOutput(const string& data)
@@ -236,7 +249,9 @@ void PWMScan::checkOutputNames()
         for (const auto& m : motifContainer) {
                 const auto& name = m.getName();
                 if (name.empty() || m.size() == 0)
-                        throw runtime_error("BED and GFF3 require named motifs of positive length.");
+                        throw runtime_error("Output requires named motifs of positive length.");
+                if (outputFormat == OutputFormat::Counts && name.find_first_of("\t\r\n") != string::npos)
+                        throw runtime_error("Count output requires motif names without tabs or newlines.");
                 if (outputFormat == OutputFormat::Bed &&
                     (name.size() > 255 || !all_of(name.begin(), name.end(), [](unsigned char c) {
                             return c >= 32 && c <= 126;
@@ -247,7 +262,32 @@ void PWMScan::checkOutputNames()
         }
 }
 
-void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t motifID,
+// Each worker accumulates accepted matches locally and merges once per group.
+void PWMScan::mergeCounts(const ScanResults& results)
+{
+        if (results.counts.empty())
+                return;
+        lock_guard<mutex> lock(myMutex);
+        for (size_t i = 0; i < results.counts.size(); ++i)
+                groupCounts[i] += results.counts[i];
+}
+
+void PWMScan::writeCounts(const Species& species)
+{
+        // addReverseComplements places each reverse motif after its forward copy.
+        const size_t strands = revCompl ? 2 : 1;
+        const string group = species.getName();
+        for (size_t i = 0; i < groupCounts.size(); i += strands) {
+                const uint64_t forward = groupCounts[i];
+                const uint64_t reverse = revCompl ? groupCounts[i + 1] : 0;
+                totMatches += forward + reverse;
+                writeOutput(group + '\t' + motifContainer[i].getName() + '\t' +
+                            to_string(forward) + '\t' + to_string(reverse) + '\t' +
+                            to_string(forward + reverse) + '\n');
+        }
+}
+
+void PWMScan::appendOccurrence(ScanResults& results, size_t motifID,
                                size_t speciesID, const SeqPos& pos, float score,
                                const char* window) const
 {
@@ -262,7 +302,6 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                 if (!theoretical && !allScores && !(score >= cutoff))
                         return;
         }
-        const char strand = motif.isRevCompl() ? '-' : '+';
         // Matrix thresholds are FP32 candidate filters. Decide inclusivity
         // using the same loss and ties as the reported theoretical probability.
         unsigned int index = 0;
@@ -273,8 +312,13 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                 if (reportPvalues)
                         index = table->index(loss);
         }
-        occurrences.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
-                                 strand, score, index);
+        if (!results.counts.empty()) {
+                ++results.counts[motifID];
+                return;
+        }
+        const char strand = motif.isRevCompl() ? '-' : '+';
+        results.hits.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
+                                  strand, score, index);
 }
 
 static void appendInteger(string& data, size_t value)
@@ -383,7 +427,7 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
 
 void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
                                  size_t speciesID, SeqMatrix& sm,
-                                 vector<MotifOccurrence>& motifOcc)
+                                 ScanResults& results)
 {
         for (size_t j = 0; j < R.nCols(); j++) {
 
@@ -408,7 +452,7 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
                         if (maxScoreOnly)
                                 thisScore = m.getThreshold();
 
-                        appendOccurrence(motifOcc, motifIdx, speciesID, seqPos, thisScore,
+                        appendOccurrence(results, motifIdx, speciesID, seqPos, thisScore,
                                          sm.getWindow(i, offset));
                 }
         }
@@ -416,7 +460,7 @@ void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
 
 void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                                   int *occIdx, float *occScore, size_t speciesID,
-                                  SeqMatrix& sm, vector<MotifOccurrence>& motifOcc,
+                                  SeqMatrix& sm, ScanResults& results,
                                   const function<void()>& flush)
 {
         int idx = 0;
@@ -446,8 +490,8 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         } else {
                                 thisScore = occScore[idx];
                         }
-                        appendOccurrence(motifOcc, motifIdx, speciesID, seqPos, thisScore, window);
-                        if (motifOcc.size() >= 65536)
+                        appendOccurrence(results, motifIdx, speciesID, seqPos, thisScore, window);
+                        if (results.hits.size() >= 65536)
                                 flush();
                 }
         }
@@ -457,7 +501,8 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                               ProgressIndicator& progInd,
                               FastaBatch& seqBatch)
 {
-        vector<MotifOccurrence> occurrences;
+        ScanResults results(groupCounts.size());
+        auto& occurrences = results.hits;
 
         // we're reading the fasta files in blocks that overlap
         SeqBlock block;
@@ -486,7 +531,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
                                                 continue;
                                 }
 
-                                appendOccurrence(occurrences, j, speciesID, seqPos, thisScore, pattern.data());
+                                appendOccurrence(results, j, speciesID, seqPos, thisScore, pattern.data());
                         }
 
                         if (occurrences.size() > settings.flushOutput) {
@@ -500,6 +545,7 @@ void PWMScan::scanThreadNaive(size_t speciesID,
 
                 progInd.printMessage(seqBatch.getProgressPerc());
         }
+        mergeCounts(results);
 }
 
 void PWMScan::scanPWMNaive(size_t speciesID, FastaBatch& seqBatch)
@@ -552,14 +598,15 @@ void PWMScan::scanThreadBLAS(size_t speciesID,
                 p.C_array[i] = R.getData() + matrixTiles[i].colStart*p.LDC[i];
         }
 
-        vector<MotifOccurrence> occurrences;
+        ScanResults results(groupCounts.size());
+        auto& occurrences = results.hits;
         while (sm.getNextSeqMatrix(seqBatch)) {
                 for (size_t offset = 0; offset < w; offset++) {
                         for (size_t i = 0; i < matrixTiles.size(); i++)
                                 p.A_array[i] = sm.getData() + 4*offset*p.LDA[i];
 
                         Matrix::sgemm_batch(p);
-                        extractOccurrences(R, offset, speciesID, sm, occurrences);
+                        extractOccurrences(R, offset, speciesID, sm, results);
 
                         if (occurrences.size() > settings.flushOutput) {
                                 writeOccToDisk(occurrences);
@@ -573,6 +620,7 @@ void PWMScan::scanThreadBLAS(size_t speciesID,
 
                 progInd.printMessage(seqBatch.getProgressPerc());
         }
+        mergeCounts(results);
 }
 
 void PWMScan::scanPWMBLAS(size_t speciesID,
@@ -638,7 +686,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
         checkCuda(cudaMemcpy(d_threshold, threshold.data(), P.nCols() * sizeof(float), cudaMemcpyHostToDevice),
                   "cudaMemcpy thresholds");
 
-        vector<MotifOccurrence> occurrences;
+        ScanResults results(groupCounts.size());
+        auto& occurrences = results.hits;
         unique_ptr<float[]> occScore(fp16 ? nullptr : new float[capacity]);
         unique_ptr<int[]> occIdx(new int[capacity]);
         float* d_occScore = fp16 ? nullptr : resources.allocate<float>(capacity, "cudaMalloc scores");
@@ -748,7 +797,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                 checkCuda(cudaMemcpy(occIdx.get(), d_occIdx, nOcc * sizeof(int),
                                                      cudaMemcpyDeviceToHost), "cudaMemcpy indices");
                                 extractOccurrences2(h, offset_v, occIdx.get(), occScore.get(),
-                                                    speciesID, sm, occurrences, flush);
+                                                    speciesID, sm, results, flush);
                         }
                         offset_v.clear();
                         nOcc = 0;
@@ -764,6 +813,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         task.get();
 
         resources.close();
+        mergeCounts(results);
 }
 
 void PWMScan::scanPWMCUBLAS(size_t speciesID,
@@ -882,6 +932,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         exit(EXIT_SUCCESS);
                 } else if ((arg == "-rc") || (arg == "--revcompl")) {
                         revCompl = true;
+                } else if (arg == "--count") {
+                        outputFormat = OutputFormat::Counts;
                 } else if (arg == "--pvalues") {
                         reportPvalues = true;
                 } else if (arg == "--require-precomputed") {
@@ -1128,6 +1180,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         for (const auto& name : species.getSeqNames())
                                 gffSeqNames.push_back(escapeGff(name, true));
                 }
+                if (outputFormat == OutputFormat::Counts)
+                        groupCounts.assign(motifContainer.size(), 0);
                 bedScoreRanges.clear();
                 // write the thresholds to disk
                 for (auto& motif : motifContainer) {
@@ -1154,6 +1208,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         scanPWMBLAS(speciesID++, seqBatch);
                 }
 
+                if (outputFormat == OutputFormat::Counts)
+                        writeCounts(species);
+
                 // All scan and output workers have joined before checking the stream.
                 if (outputFailed)
                         throw runtime_error("Cannot write output file: " + destination);
@@ -1167,5 +1224,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         if (!ofsCutoff)
                 throw runtime_error("Cannot finish writing output file: PWMthresholds.txt");
 
-        cout << "\nWrote " << totMatches << " matches to " << destination << ".\n";
+        if (outputFormat == OutputFormat::Counts)
+                cout << "\nCounted " << totMatches << " matches. Wrote counts to " << destination << ".\n";
+        else
+                cout << "\nWrote " << totMatches << " matches to " << destination << ".\n";
 }

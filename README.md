@@ -185,6 +185,19 @@ Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` write
 
 `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score.
 
+### Count matches per motif
+
+Use `--count` to skip writing individual matches. For example, to count both strands on a GPU or send CPU counts to stdout, run
+
+```bash
+blamm scan -c -rc -pt 1e-4 --count motifs.jaspar hg38.fa
+blamm scan -rc -pt 1e-4 --count -o - motifs.jaspar sequences.mf
+```
+
+The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `reverse` and `total`. Each group has one row per motif, including motifs with zero matches. Counts combine all sequences in the group. With `-rc`, a match on both strands at the same position counts twice. Without `-rc`, the reverse count is zero.
+
+The scan uses the same thresholds and tie checks as GFF3 output and still writes `PWMthresholds.txt`. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
+
 ### Pipes and compressed output
 
 Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr, and `PWMthresholds.txt` stays in the working directory. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
