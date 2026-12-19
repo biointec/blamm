@@ -142,9 +142,20 @@ void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& b
 {
         map<long long, double> spectrum;
         motif.computeTheoreticalSpectrum(numBins, background, spectrum);
-        for (const auto& entry : spectrum) {
-                const size_t bin = entry.first <= 0 ? 0 : min<size_t>(entry.first, numBins - 1);
-                counts[bin].fetch_add(static_cast<size_t>(length * entry.second));
+        // Round cumulative tail counts, so fractional contributions are
+        // carried into the next bin and the total is exactly length.
+        long double total = 0;
+        for (const auto& entry : spectrum)
+                total += entry.second;
+        long double tail = 0;
+        size_t assigned = 0;
+        for (auto it = spectrum.rbegin(); it != spectrum.rend(); ++it) {
+                const size_t bin = it->first <= 0 ? 0 : min<size_t>(it->first, numBins - 1);
+                tail += it->second;
+                const size_t target = it->first == spectrum.begin()->first ? length :
+                        min(length, static_cast<size_t>(round(length * tail / total)));
+                counts[bin].fetch_add(target - assigned);
+                assigned = target;
         }
 }
 
