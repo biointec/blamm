@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 
 #include "species.h"
+#include "parse_number.h"
 #include "sequence.h"
 
 using namespace std;
@@ -134,7 +135,7 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
 
         // number of fasta files
         size_t numFastaFiles;
-        if (!(ifs >> temp >> numFastaFiles) || temp != "NUM_FASTA_FILES" ||
+        if (!(ifs >> temp) || !readSize(ifs, numFastaFiles) || !numFastaFiles || temp != "NUM_FASTA_FILES" ||
             (!directFasta.empty() && numFastaFiles != 1))
                 throw runtime_error("Invalid dictionary FASTA file count.");
 
@@ -153,17 +154,24 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
         // prepare() rebuild in memory or reject them in strict mode.
         if (ifs >> temp && temp == "SOURCE_STAMP")
                 ifs >> savedSource >> temp;
-        if (temp != "TOT_SEQ_LENGTH" || !(ifs >> totSeqLen))
+        if (temp != "TOT_SEQ_LENGTH" || !readSize(ifs, totSeqLen))
                 throw runtime_error("Invalid dictionary sequence length.");
 
         // nucleotide composition
-        if (!(ifs >> temp >> nuclCounts[0] >> nuclCounts[1] >> nuclCounts[2] >> nuclCounts[3])
-            || temp != "NUCL_COUNT_ACGT")
+        if (!(ifs >> temp) || temp != "NUCL_COUNT_ACGT")
+                throw runtime_error("Missing dictionary nucleotide counts.");
+        size_t remaining = totSeqLen;
+        for (auto& count : nuclCounts) {
+                if (!readSize(ifs, count) || count > remaining)
+                        throw runtime_error("Invalid dictionary nucleotide counts.");
+                remaining -= count;
+        }
+        if (remaining != 0)
                 throw runtime_error("Invalid dictionary nucleotide counts.");
 
         // sequence names
         size_t numSequences;
-        if (!(ifs >> temp >> numSequences) || temp != "NUM_SEQUENCES")
+        if (!(ifs >> temp) || !readSize(ifs, numSequences) || temp != "NUM_SEQUENCES")
                 throw runtime_error("Invalid dictionary sequence count.");
         seqNames.clear();
         for (size_t i = 0; i < numSequences; i++) {
@@ -319,7 +327,7 @@ void SpeciesContainer::load(const string& filename, const string& directFasta)
 
         // number of species
         string temp; size_t numSpecies;
-        if (!(ifs >> temp >> numSpecies) || temp != "NUM_SPECIES" || !numSpecies ||
+        if (!(ifs >> temp) || !readSize(ifs, numSpecies) || temp != "NUM_SPECIES" || !numSpecies ||
             (!directFasta.empty() && numSpecies != 1))
                 throw runtime_error("Invalid dictionary: " + filename);
 
@@ -328,5 +336,6 @@ void SpeciesContainer::load(const string& filename, const string& directFasta)
                 speciesContainer.back().load(ifs, directFasta);
         }
 
-        ifs.close();
+        if (!(ifs >> ws).eof() || ifs.bad())
+                throw runtime_error("Unexpected dictionary data: " + filename);
 }

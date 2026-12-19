@@ -317,6 +317,14 @@ class FastaInputTest(unittest.TestCase):
         expected = (other / "occurrences.gff3").read_bytes()
         subprocess.run(args, cwd=other, capture_output=True, check=True, timeout=30)
         self.assertEqual((other / "occurrences.gff3").read_bytes(), expected)
+    def test_dictionary_rejects_impossible_counts(self):
+        (self.root / "genome.fa").write_text(">s\nACGTACGT\n")
+        self.blamm("dict", "genome.fa")
+        path = self.root / "genome.fa.dict"
+        original = path.read_text()
+        for counts in ("-1\t3\t3\t3", "1\t1\t1\t1", "18446744073709551615\t9\t0\t0"):
+            path.write_text(original.replace("2\t2\t2\t2", counts))
+            self.blamm("scan", "--require-precomputed", "motifs.jaspar", "genome.fa", success=False)
 
 if __name__ == "__main__":
     unittest.main()
