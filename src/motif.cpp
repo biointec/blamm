@@ -170,10 +170,14 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         delete [] counts;
         counts = storage;
 
+        size_t total = 0;
         for (size_t i = 0; i < numBins; i++) {
-                float bin; size_t val;
-                if (!(ifs >> bin >> val))
+                double bin;
+                size_t val;
+                if (!(ifs >> bin) || !isfinite(bin) || !readSize(ifs, val) ||
+                    val > numeric_limits<size_t>::max() - total)
                         throw runtime_error("Invalid histogram data: " + filename);
+                total += val;
                 counts[i] = val;
         }
         string metadata;

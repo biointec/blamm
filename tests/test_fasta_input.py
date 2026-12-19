@@ -366,6 +366,15 @@ class FastaInputTest(unittest.TestCase):
             path.write_text(f"{value} 0 1\n0.5 10\n")
             result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram header", result.stderr)
+    def test_histogram_rejects_negative_and_overflowing_counts(self):
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        path = self.root / "hist_genome_one.dat"
+        rows = path.read_text().splitlines()
+        for value in ("-1", "1.5", "18446744073709551615"):
+            rows[1] = rows[1].split()[0] + " " + value
+            path.write_text("\n".join(rows) + "\n")
+            result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
+            self.assertIn("Invalid histogram data", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()
