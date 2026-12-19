@@ -84,11 +84,12 @@ class ThresholdBoundariesTest(unittest.TestCase):
         self.sequences(sequence)
         self.motifs({
             "near": [[1000000, 999999, 0, 0]] * 80,
+            "rounded": [[100000000, 99999999, 0, 0]] * 80,
             "tied": [[100, 100, 0, 0]] * 80,
             "constant": [[1, 1, 1, 1]] * 80,
         })
         expected = set()
-        for name, allowed in (("near", "A"), ("tied", "AC"), ("constant", "ACGT")):
+        for name, allowed in (("near", "A"), ("rounded", "A"), ("tied", "AC"), ("constant", "ACGT")):
             for pos in range(len(sequence) - 79):
                 window = sequence[pos:pos + 80]
                 for strand, pattern in (("+", window), ("-", window.translate(

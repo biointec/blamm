@@ -171,6 +171,7 @@ private:
         std::vector<std::array<float, 4> > PPM;         // position probability matrix
         std::vector<std::array<float, 4> > PWM;         // position weight matrix
         std::vector<std::array<double, 4>> precisePWM;
+        std::vector<std::array<bool, 4>> maximumBases;
         float scoreError = 0;
         float threshold;                                // occurrence threshold cutoff
         bool revComp;                                   // is this a rev-compl motif
@@ -333,6 +334,8 @@ public:
          * Test whether every base attains its position's maximum PWM weight.
          * This also accepts ties, without a floating-point sum comparison.
          */
+        void prepareMaximumBases(const std::array<double, 4>& background, double pseudocount);
+        bool isMaximumBase(size_t pos, size_t base) const { return maximumBases[pos][base]; }
         bool hasMaximumScore(const std::string& pattern) const;
 
         /**

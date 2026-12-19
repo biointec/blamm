@@ -475,6 +475,21 @@ float Motif::checkedScore(const char* window) const
         return abs(score) <= residual ? 0.0f : static_cast<float>(score);
 }
 
+void Motif::prepareMaximumBases(const array<double, 4>& background, double pseudocount)
+{
+        // Row normalization and log2 preserve rank. Compare odds before
+        // converting weights to FP32, which can merge distinct maxima.
+        maximumBases.resize(size());
+        for (size_t i = 0; i < size(); ++i) {
+                array<double, 4> odds;
+                for (size_t b = 0; b < 4; ++b)
+                        odds[b] = (PFM[i][b] + pseudocount) / background[revComp ? 3 - b : b];
+                const double best = *max_element(odds.begin(), odds.end());
+                for (size_t b = 0; b < 4; ++b)
+                        maximumBases[i][b] = best - odds[b] <= 4 * numeric_limits<double>::epsilon() * best;
+        }
+}
+
 bool Motif::hasMaximumScore(const std::string& pattern) const
 {
         if (pattern.size() < size())
@@ -482,7 +497,7 @@ bool Motif::hasMaximumScore(const std::string& pattern) const
 
         for (size_t i = 0; i < size(); i++) {
                 size_t j = char2idx(pattern[i]);
-                if (j >= 4 || PWM[i][j] != *max_element(PWM[i].begin(), PWM[i].end()))
+                if (j >= 4 || !isMaximumBase(i, j))
                         return false;
         }
         return true;
@@ -857,16 +872,16 @@ void MotifContainer::generateMatrix(const Species& species,
         // fill the matrix
         col2MotifID.clear();
         for (size_t i = 0; i < motifs.size(); i++) {
-                // fill in the forward motif
-                const Motif& fwd = motifs[i];
+                Motif& fwd = motifs[i];
+                if (maxScoreOnly)
+                        fwd.prepareMaximumBases(preciseBackground, pseudoCount);
                 for (size_t j = 0; j < fwd.size(); j++) {
-                        float maxWeight = *max_element(fwd[j].begin(), fwd[j].end());
                         for (size_t o = 0; o < 4; o++) {
                                 // At relative threshold 1, use an exact mismatch
                                 // count instead of summing rounded PWM weights.
                                 // Keep the original PWM for reporting scores.
                                 P(4*j+o, i) = maxScoreOnly ?
-                                        (fwd[j][o] == maxWeight ? 0.0f : -1.0f) : fwd[j][o];
+                                        (fwd.isMaximumBase(j, o) ? 0.0f : -1.0f) : fwd[j][o];
                         }
                 }
                 col2MotifID.push_back(i);
