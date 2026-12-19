@@ -111,7 +111,7 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
                 ofs << (0.5 + i) * width + minScore << "\t" << count << "\n";
         }
         // A trailing comment keeps the numeric header and bins readable by older tools.
-        ofs << "# BLAMM-v2 " << checksum << ' ' << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
+        ofs << "# BLAMM-v2 " << checksum << ' ' << model << (sample.empty() ? " theoretical-grid2" : " empirical" + sample) << "\n";
         ofs.close();
         if (!ofs)
                 throw runtime_error("Error writing histogram: " + filename);
@@ -211,7 +211,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         if (ifs.bad())
                 throw runtime_error("Cannot read histogram: " + filename);
         const string prefix = "# BLAMM-v2 " + to_string(checksum) + " " + model;
-        if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
+        if (metadata != prefix + " theoretical-grid2" && metadata != prefix + " empirical" + sample)
                 return LoadResult::Incompatible;
         if (!validGrid)
                 throw runtime_error("Invalid histogram score grid: " + filename);
@@ -368,29 +368,40 @@ unsigned int PvalueTable::index(const char* window) const
 void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& background,
                                        map<long long, double>& spectrum) const
 {
-        // Keep scores on the integer grid. Converting a grid point to a
-        // float score and back can move it to the preceding bin.
         spectrum.clear();
-        spectrum[0] = 1.0;
         const double lo = getMinScore(), hi = getMaxScore();
-        if (lo == hi)
+        if (lo == hi) {
+                spectrum[0] = 1.0;
                 return;
+        }
 
-        const double scale = numBins / (hi - lo);
-        const double offset = lo / size();
+        // Rounding each row directly to the output grid can turn every
+        // weight into zero on long motifs. Allow at least eight grid steps
+        // per position on average, then bin the completed sums only once.
+        const double scale = max(numBins, 8 * size()) / (hi - lo);
+        vector<double> current(1, 1.0), next;
         for (size_t pos = 0; pos < size(); ++pos) {
-                // Visit the original motif in the same order on both strands.
-                // Probabilities always refer to the scanned reference base.
+                // Use canonical order but keep reference-base probabilities.
                 const auto& row = PWM[revComp ? size() - pos - 1 : pos];
-                map<long long, double> next;
+                const double minimum = *min_element(row.begin(), row.end());
+                array<size_t, 4> delta;
+                for (size_t b = 0; b < 4; ++b)
+                        delta[b] = llround((row[b] - minimum) * scale);
+                next.assign(current.size() + *max_element(delta.begin(), delta.end()), 0.0);
                 for (size_t k = 0; k < 4; ++k) {
                         const size_t base = revComp ? 3 - k : k;
-                        const long long delta = llround((row[base] - offset) * scale);
-                        for (const auto& state : spectrum)
-                                next[state.first + delta] += state.second * background[base];
+                        for (size_t j = 0; j < current.size(); ++j)
+                                next[j + delta[base]] += current[j] * background[base];
                 }
-                spectrum.swap(next);
+                current.swap(next);
         }
+
+        // Row rounding also moves the maximum. Anchor both ends of the
+        // integer grid to the actual extrema before merging probability mass.
+        const size_t span = current.size() - 1;
+        for (size_t i = 0; i <= span; ++i)
+                if (current[i] > 0)
+                        spectrum[(i * numBins + span / 2) / span] += current[i];
 }
 
 void Motif::PFM2PWM(array<float, 4> bgProb, float pseudoCount)
