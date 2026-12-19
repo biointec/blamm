@@ -27,16 +27,17 @@ inline bool readSize(std::istream& input, size_t& value)
         return (input >> token) && parseSize(token, value);
 }
 
-inline bool parseFloat(const std::string& token, float& value,
-                       double maximum = std::numeric_limits<float>::max())
+template<typename T>
+inline bool parseFloat(const std::string& token, T& value,
+                       double maximum = std::numeric_limits<T>::max())
 {
         char* end = nullptr;
         errno = 0;
         const double n = std::strtod(token.c_str(), &end);
         if (errno || token.empty() || end != token.c_str() + token.size() ||
-            !std::isfinite(n) || n > maximum || n < -std::numeric_limits<float>::max())
+            !std::isfinite(n) || n > maximum || n < -std::numeric_limits<T>::max())
                 return false;
-        value = static_cast<float>(n);
+        value = static_cast<T>(n);
         return n == 0 || value != 0;
 }
 

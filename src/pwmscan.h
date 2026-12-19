@@ -124,7 +124,7 @@ private:
         float relThreshold;             // relative PWM threshold
 
         bool pvalueSpecified;           // p-value threshold specified
-        float pvalue;                   // p-value threshold
+        double pvalue;                   // p-value threshold
 
         bool maxScoreOnly;               // exact maximum-weight windows (-rt 1)
         bool allScores;                  // every valid window (-rt 0 or -pt 1)
@@ -147,7 +147,9 @@ private:
         void openOutput();
         void writeOutput(const std::string& data);
         void checkOutputNames();
-        std::vector<float> pvalueCutoffs(const Species& species, bool requirePrecomputed) const;
+        struct Cutoff { bool empirical; float score; };
+        std::vector<Cutoff> histogramCutoffs(const Species& species, bool requirePrecomputed) const;
+        void preparePvalues(const std::vector<Cutoff>& cutoffs);
         void checkOutputPaths(const std::string& motifs, const std::string& sequences) const;
         void appendOccurrence(std::vector<MotifOccurrence>& occurrences, size_t motifID,
                               size_t speciesID, const SeqPos& pos, float score,

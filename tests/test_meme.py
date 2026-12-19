@@ -97,7 +97,19 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
             fields = row.split("\t")
             self.assertAlmostEqual(float(fields[5]), expected, delta=1e-6)
             p = 0.4 if fields[6] == "+" else 0.1
-            self.assertEqual(fields[8], f"Name=best;pvalue={p}")
+            self.assertEqual(fields[8].split(";pvalue=")[0], "Name=best")
+            self.assertEqual(float(fields[8].split(";pvalue=")[1]), p)
+
+    def test_decimal_background_inclusive_tail(self):
+        (self.root / "decimal.meme").write_text(
+            HEADER + "MOTIF best\nletter-probability matrix: w=3\n" + "0 0 0 1\n" * 3)
+        for alpha, count in (("0.001", 1), ("0.0009999999999999998", 0)):
+            result = self.blamm("scan", "decimal.meme", "-o", "-", "--meme-background",
+                                "--pvalues", "-pt", alpha)
+            hits = result.stdout.splitlines()[1:]
+            self.assertEqual(len(hits), count)
+            for hit in hits:
+                self.assertEqual(float(hit.split(";pvalue=")[1]), 0.001)
 
     def test_saved_histograms_and_literal_identifiers(self):
         source = "input.txt"
@@ -152,11 +164,12 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
         flags = ("--meme-background", "-pt", "0.0001")
         hits, thresholds = self.scan("asym.meme", *flags)
         # AAA and TTT are the best words. On the minus strand TTT alone
-        # has mass 0.7**3, placing the cutoff in the top histogram bin.
+        # has mass 0.7**3, so even the best word is ineligible.
         plus, minus = [float(line.split()[3]) for line in thresholds.splitlines()]
-        self.assertLess(plus, 9)
-        self.assertGreater(minus, 19)
-        self.assertEqual(sorted(int(row.split("\t")[3]) for row in hits), [1, 17])
+        self.assertTrue(math.isfinite(plus))
+        self.assertEqual(minus, math.inf)
+        self.assertEqual([int(row.split("\t")[3]) for row in hits], [17])
+        self.assertLessEqual(float(hits[0].split(";pvalue=")[1]), 0.0001)
         subprocess.run([BINARY, "dict", "seq.fa.gz"], cwd=self.root, check=True, capture_output=True)
         for options in [(), ("-e",)]:
             self.blamm("hist", "asym.meme", "--meme-background", *options)
@@ -166,6 +179,11 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
             if not options:
                 self.assertEqual(saved, (hits, thresholds))
             else:
+                # The empirical cutoff can admit TTT even though its
+                # reported theoretical probability exceeds the cutoff.
+                reverse_hits = [row for row in saved[0] if row.split("\t")[6] == "-"]
+                self.assertEqual(len(reverse_hits), 1)
+                self.assertAlmostEqual(float(reverse_hits[0].split(";pvalue=")[1]), 0.343)
                 self.assertNotEqual(reverse.read_bytes(), (self.root / "hist_seq_test.meme-bg.dat").read_bytes())
             reverse.unlink()
             result = self.blamm("scan", "asym.meme", "-rc", *flags, "--require-precomputed", success=False)

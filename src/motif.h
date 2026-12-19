@@ -34,6 +34,11 @@
 // SCORE HISTOGRAM
 // ============================================================================
 
+// Carry decimal backgrounds and discrete tail masses at extra precision
+// until comparing the completed cumulative probability with a double.
+using BackgroundProbabilities = std::array<long double, 4>;
+size_t char2idx(char c);
+
 class Motif;
 class Species;
 
@@ -137,7 +142,7 @@ public:
          * @param pvalue p-value
          * @return The score cutoff (infinity for pvalue 0 or constant scores with pvalue < 1)
          */
-        float getScoreCutoff(float pvalue) const;
+        float getScoreCutoff(double pvalue) const;
 
         /**
          * Write a GNUplot file containing the histogram
@@ -155,7 +160,7 @@ public:
          * @param dir Output directory (must end by '/')
          * @param baseFilename Base filename (.dat will be added)
          */
-        enum class LoadResult { Missing, Incompatible, Loaded };
+        enum class LoadResult { Missing, Incompatible, Empirical, Theoretical };
         LoadResult loadHistogram(const std::string& filename, const std::string& model,
                                  const std::string& sample, const Motif& motif);
 };
@@ -326,7 +331,8 @@ public:
         float getScore(const std::string& pattern) const;
 
         // Verify borderline FP32 matches in a common order on the host.
-        void prepareScoreCheck(const std::array<double, 4>& background, double pseudocount);
+        void prepareScoreCheck(const BackgroundProbabilities& background, double pseudocount);
+        const std::vector<std::array<double, 4>>& getPrecisePWM() const { return precisePWM; }
         float getScoreError() const { return scoreError; }
         float checkedScore(const char* window) const;
 
@@ -334,7 +340,7 @@ public:
          * Test whether every base attains its position's maximum PWM weight.
          * This also accepts ties, without a floating-point sum comparison.
          */
-        void prepareMaximumBases(const std::array<double, 4>& background, double pseudocount);
+        void prepareMaximumBases(const BackgroundProbabilities& background, double pseudocount);
         bool isMaximumBase(size_t pos, size_t base) const { return maximumBases[pos][base]; }
         bool hasMaximumScore(const std::string& pattern) const;
 
@@ -445,9 +451,9 @@ private:
         std::vector<size_t> col2MotifID;        // motif ID at column j in P
         bool memeFormat = false;
         bool useMemeBackground = false;
-        std::array<double, 4> memeBackground = {};
+        BackgroundProbabilities memeBackground = {};
         std::array<float, 4> background = {};
-        std::array<double, 4> preciseBackground = {};
+        BackgroundProbabilities preciseBackground = {};
 
         void loadMemeMotifs(const std::string& filename, std::vector<Motif>& motifs);
 
@@ -466,7 +472,7 @@ public:
 
         // The current group's probabilities, set by generateMatrix.
         const std::array<float, 4>& getBackground() const { return background; }
-        const std::array<double, 4>& getPreciseBackground() const { return preciseBackground; }
+        const BackgroundProbabilities& getPreciseBackground() const { return preciseBackground; }
         std::string histogramModel(const Motif& motif, float pseudocount) const;
         std::string histogramName(const std::string& group, const Motif& motif) const;
 
@@ -602,15 +608,31 @@ public:
 // Index by loss from the best score, so index zero includes all optimal words.
 class PvalueTable {
         std::vector<std::array<double, 4>> losses;
-        std::vector<std::array<unsigned int, 4>> bins;
         std::vector<double> exactLosses;
         std::vector<double> cumulative;
+        double scale = 0;
+        double tolerance = 0;
+        double bestScore = 0;
+        double lastAccepted = -1;
+        double firstExcludedLoss = std::numeric_limits<double>::infinity();
+        size_t firstExcludedBin = 0;
+        bool filtering = false;
 
-        bool buildExactTail(const std::array<double, 4>& prob);
+        bool buildExactTail(const BackgroundProbabilities& prob, size_t limit);
+        void buildBounds(const BackgroundProbabilities& prob, double range, double alpha);
+        size_t bin(double loss) const;
 
 public:
-        PvalueTable(const Motif& motif, const std::array<double, 4>& prob, double pseudocount);
-        unsigned int index(const char* window) const;
+        PvalueTable() = default;
+        // alpha == 1 requests reporting over the entire distribution.
+        PvalueTable(const Motif& motif, const BackgroundProbabilities& prob,
+                    double alpha, bool report);
+        bool filters() const { return filtering; }
+        bool usesBounds() const { return scale != 0; }
+        float cutoff() const;
+        double loss(const char* window) const;
+        bool accepts(double loss) const;
+        unsigned int index(double loss) const;
         double probability(unsigned int index) const { return cumulative[index]; }
 };
 

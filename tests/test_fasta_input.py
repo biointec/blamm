@@ -332,7 +332,7 @@ class FastaInputTest(unittest.TestCase):
 
     def test_invalid_threshold_tokens(self):
         for option in ("-pt", "-rt", "-at"):
-            for value in ("abc", "", "1junk", "0.1x", "nan", "-inf", "1e90", "1e-60"):
+            for value in ("abc", "", "1junk", "0.1x", "nan", "-inf", "1e90", "1e-500" if option == "-pt" else "1e-60"):
                 with self.subTest(option=option, value=value):
                     self.blamm("scan", option, value, "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())

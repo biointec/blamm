@@ -1,8 +1,10 @@
 """Compare per-hit p-values with exhaustive word probabilities."""
 
+import bisect
 import itertools
 import math
 import pathlib
+import random
 import subprocess
 import sys
 import tempfile
@@ -83,6 +85,31 @@ class PvalueTest(unittest.TestCase):
             for key, p in found.items():
                 self.assertAlmostEqual(p, expected[key], delta=expected[key] * 1e-6, msg=str(key))
 
+            for alpha in (0.001, 0.1, 0.25):
+                filtered = self.scan(*mode, "--pvalues", "-rc", "-pt", str(alpha))
+                wanted = {k for k, p in expected.items() if p <= alpha}
+                self.assertEqual(len(filtered), len(wanted))
+                for row in filtered:
+                    seq, _, _, start, _, _, strand, _, attrs = row.split("\t")
+                    self.assertIn((seq, int(start), strand), wanted)
+                    self.assertLessEqual(float(attrs.split(";pvalue=")[1]), alpha)
+
+    def test_small_tails_and_saved_histogram_resolution(self):
+        self.prepare({"seq": "N".join(b * 100 for b in BASES)},
+                     {"rare": [(100, 0, 0, 0)] * 100, "short": [(100, 0, 0, 0)] * 6})
+        for bins in (None, 2, 10000):
+            flags = []
+            if bins:
+                self.run_blamm("hist", "-b", str(bins), "-l", "1", "motifs.jaspar", "seq.mf")
+                flags = ["--require-precomputed"]
+            for alpha in (1e-60, 0.0001, 0.00024414062499, 0.25**6):
+                rows = self.scan(*flags, "-pt", str(alpha), "--pvalues")
+                self.assertEqual(len(rows), 96 if alpha == 0.25**6 else 1)
+                for row in rows:
+                    name, p = row.split("Name=")[1].split(";pvalue=")
+                    self.assertEqual(float(p), 0.25**(100 if name == "rare" else 6))
+                    self.assertLessEqual(float(p), alpha)
+
     def test_maximum_ties_constant_and_rare_tail(self):
         self.prepare({"seq": "".join(b * 32 for b in BASES)},
                      {"rare": [(100, 0, 0, 0)] * 32, "tie": [(7, 7, 0, 0)] * 3,
@@ -95,7 +122,7 @@ class PvalueTest(unittest.TestCase):
             seen.add(name)
         self.assertEqual(seen, expected.keys())
 
-    def test_exact_and_discretized_tails(self):
+    def test_adaptive_exact_tail(self):
         # Every 4*count + 1 is a different prime. After adding 0.25, the
         # products uniquely rank all 4096 words under a uniform background.
         counts = [(1, 13, 27, 45), (3, 15, 28, 48), (4, 18, 34, 49),
@@ -110,11 +137,53 @@ class PvalueTest(unittest.TestCase):
         for i in range(len(words)):
             p = observed[7*i + 1]
             expected = (i + 1) / len(words)
-            if i < 1024:
-                self.assertAlmostEqual(p, expected, delta=1e-9)
+            self.assertEqual(p, expected)
+        for rank in (1024, 1025, 2000):
+            rows = self.scan("-pt", str(rank / len(words)), "--pvalues")
+            self.assertEqual({int(row.split("\t")[3]) for row in rows},
+                             {7*i + 1 for i in range(rank)})
+
+    def test_bounded_tail_is_conservative(self):
+        # Distinct prime factors give 4**9 ranks, exceeding the exact budget.
+        # Rank a balanced sample independently with integer products.
+        primes = [n for n in range(5, 500, 4)
+                  if all(n % d for d in range(2, math.isqrt(n) + 1))]
+        factors = [primes[i:36:9] for i in range(9)]
+        counts = [[(n - 1) // 4 for n in row] for row in factors]
+        products = [1]
+        for row in factors:
+            products = [x * y for x in products for y in row]
+        products.sort()
+        rng = random.Random(99)
+        sample = [rng.choices(range(4), k=9) for _ in range(128)]
+        # Include both sides of the transition from exact to bounded.
+        for rank in (1, 65536, 65537):
+            weight = products[-rank]
+            sample.append([next(i for i, prime in enumerate(row) if weight % prime == 0)
+                           for row in factors])
+        words = ["".join(BASES[(b + k) % 4] for b in w) for w in sample for k in range(4)]
+        self.prepare({"seq": "N".join(words)}, {"large": counts})
+        full = self.scan("-rt", "0", "--pvalues")
+        self.assertEqual(len(full), len(words))
+        for row in full:
+            word = words[(int(row.split("\t")[3]) - 1) // 10]
+            weight = math.prod(f[BASES.index(b)] for f, b in zip(factors, word))
+            exact = 1 - bisect.bisect_left(products, weight) / len(products)
+            p = float(row.split(";pvalue=")[1])
+            self.assertGreaterEqual(p, exact)
+            if exact <= 0.25:
+                self.assertEqual(p, exact)
             else:
-                self.assertGreaterEqual(p, 1024 / len(words))
-                self.assertAlmostEqual(p, expected, delta=0.002)
+                self.assertLess(p - exact, 0.005)
+        for alpha in (0.25, 0.5, 0.9):
+            hits = self.scan("-pt", str(alpha), "--pvalues")
+            expected = [row for row in full if float(row.split(";pvalue=")[1]) <= alpha]
+            # Borderline scores may be rescored in double precision under -pt.
+            def positions_and_pvalues(rows):
+                return sorted((row.split("\t")[3], row.split(";pvalue=")[1]) for row in rows)
+            self.assertEqual(positions_and_pvalues(hits), positions_and_pvalues(expected))
+            plain = self.scan("-pt", str(alpha))
+            self.assertEqual(sorted(plain), sorted(row.split(";pvalue=")[0] for row in hits))
 
     def test_reporting_does_not_change_filtering(self):
         self.prepare({"seq": "N".join(WORDS)}, {"motif": COUNTS})
