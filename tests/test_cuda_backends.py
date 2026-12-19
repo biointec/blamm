@@ -1,5 +1,6 @@
 """Run: python3 tests/test_cuda_backends.py /path/to/blamm [--without-fused]."""
 
+from collections import Counter
 import gzip
 import os
 import pathlib
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from gff3 import read_matches
 
@@ -86,6 +88,50 @@ class CudaBackendsTest(unittest.TestCase):
             self.run_blamm(backend, "scan", "-c", "-rc", "-t", "2", *flags, "motifs.jaspar", "direct.fa.gz")
             self.assertEqual(annotated_hits(), expected)
 
+    def test_count_matches_gff3(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+        for backend in (["cublas", "fused", "fp16"] if FUSED else ["cublas"]):
+            for flags in [("-pt", "0.0001"), ("-rt", "0")]:
+                with self.subTest(backend=backend, flags=flags):
+                    self.scan(backend, *flags)
+                    hits = Counter((r.motif, r.strand) for r in read_matches(self.root))
+                    self.scan(backend, "--count", *flags)
+                    rows = (self.root / "counts.tsv").read_text().splitlines()[1:]
+                    names = set()
+                    for row in rows:
+                        group, motif, forward, reverse, total = row.split("\t")
+                        names.add(motif)
+                        self.assertEqual(group, "group")
+                        self.assertEqual(int(forward), hits[motif, "+"])
+                        self.assertEqual(int(reverse), hits[motif, "-"])
+                        self.assertEqual(int(total), int(forward) + int(reverse))
+                    self.assertEqual(len(names), 131)
+                    self.assertEqual(len(rows), len(names))
+
+    def test_dense_output_reuses_writer_buffers(self):
+        # Fill all four writer slots, reuse them, then flush a partial batch.
+        sequence = "ACGT" * 45001
+        (self.root / "dense.fa").write_text(">dense\n" + sequence + "\n")
+        (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 250\nMATRIX_S_H_GPU 256\n")
+        self.run_blamm("auto", "scan", "-c", "-rc", "-t", "4", "-rt", "0",
+                       "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
+        seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
+        with gzip.open(self.root / "dense.bed.gz", "rt") as output:
+            for line in output:
+                seq, start, end, motif, score, strand = line.rstrip().split("\t")
+                self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
+                seen[strand][int(start)] += 1
+        for counts in seen.values():
+            self.assertEqual(counts.count(1), len(sequence))
+
+    @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
+    def test_failed_gemm_aborts_scan(self):
+        with patch.dict(os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"]):
+            result = self.scan("cublas", "-rt", "0", success=False)
+        self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
+        self.assertNotIn("Wrote ", result.stdout)
+
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
         self.assertIn("fused FP32" if FUSED else "cuBLAS FP32", result.stdout)
@@ -122,6 +168,31 @@ class CudaBackendsTest(unittest.TestCase):
                 self.assertEqual(expected.keys(), actual.keys())
                 for key in expected:
                     self.assertAlmostEqual(expected[key], actual[key], delta=0.0002)
+
+    @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_fused_fp32_batch_boundaries(self):
+        # Two full batches of 128 offsets and a one-offset tail per row.
+        # Sparse hits keep batching active across rows and sequence blocks.
+        width, height = 257, 5
+        starts = [0, 127, 128, 255, 256, 257, 4 * width + 128,
+                  height * width - 1, height * width, height * width + 128]
+        sequence = list("C" * (starts[-1] + 1))
+        for i, start in enumerate(starts):
+            sequence[start] = "AG"[i % 2]
+        (self.root / "sparse.fa").write_text(">s\n" + "".join(sequence) + "\n")
+        (self.root / "sparse.jaspar").write_text(
+            ">m\nA [ 100 ]\nC [ 0 ]\nG [ 50 ]\nT [ 0 ]\n"
+        )
+        (self.root / "settings.cfg").write_text(
+            f"MATRIX_S_W {width}\nMATRIX_S_H_GPU {height}\n"
+        )
+        args = ("-at", "0", "sparse.jaspar", "sparse.fa")
+        self.run_blamm("auto", "scan", "-s", *args)
+        expected = self.matches()
+        self.assertEqual(sorted(key[2] for key in expected), starts)
+        self.assertEqual(len(set(expected.values())), 2)
+        self.run_blamm("fused", "scan", "-c", *args)
+        self.assertEqual(self.matches(), expected)
 
     @unittest.skipUnless(FUSED, "requires fused backend")
     def test_fp16_reproduces_fused_fp32(self):

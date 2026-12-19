@@ -93,6 +93,43 @@ class ScanOutputTest(unittest.TestCase):
         self.assertFalse((self.directory / "occurrences.txt").exists())
         self.assertIn("Wrote 7 matches", result.stdout)
 
+    def test_count_groups_and_strands(self):
+        (self.directory / "extra.fa").write_text(">extra\nACACGTNAC\n")
+        (self.directory / "other.fa").write_text(">other\nGTGTAC\n")
+        (self.directory / "groups.mf").write_text("a small.fa\na extra.fa\nb other.fa\n")
+        with (self.directory / "motifs.jaspar").open("a") as motifs:
+            motifs.write(">absent\nA [ 100 100 100 ]\nC [ 0 0 0 ]\nG [ 0 0 0 ]\nT [ 0 0 0 ]\n")
+        for mode in [(), ("-s",)]:
+            result = self.run_blamm("scan", *mode, "-t", "3", "-rc", "-rt", "1",
+                                    "--count", "motifs.jaspar", "groups.mf")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Counted 11 matches", result.stdout)
+            rows = (self.directory / "counts.tsv").read_text().splitlines()
+            self.assertEqual(rows[0], "group\tmotif\tforward\treverse\ttotal")
+            self.assertCountEqual(rows[1:], [
+                "a\tmotif\t5\t3\t8", "a\tabsent\t0\t0\t0",
+                "b\tmotif\t1\t2\t3", "b\tabsent\t0\t0\t0",
+            ])
+            self.assertFalse((self.directory / "occurrences.gff3").exists())
+
+    def test_count_stdout_and_compression(self):
+        result = self.scan(name="large", mode=("--count",), output="-")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "group\tmotif\tforward\treverse\ttotal\ngroup\tmotif\t1199\t0\t1199\n")
+        for options, output in [(("--count", "-z"), None), (("--count",), "custom.tsv.gz")]:
+            compressed = self.scan(name="large", mode=options, output=output)
+            self.assertEqual(compressed.returncode, 0, compressed.stderr)
+            data = (self.directory / (output or "counts.tsv.gz")).read_bytes()
+            self.assertEqual(gzip.decompress(data).decode(), result.stdout)
+
+    def test_count_rejects_conflicting_options_before_writing(self):
+        path = self.directory / "counts.tsv"
+        path.write_text("existing output\n")
+        for options in [("--count", "--pvalues"), ("-f", "bed", "--count"), ("--count", "-f", "gff3")]:
+            self.assert_output_failure(self.scan(mode=options), "--count")
+            self.assertEqual(path.read_text(), "existing output\n")
+        self.assert_output_failure(self.scan(mode=("--count",), output="small.fa"), "overwrite")
+
     def test_pvalues_require_gff3(self):
         for filename, mode in [("hits.bed", ("--pvalues",)), ("hits.bed.gz", ("--pvalues",)),
                                ("hits.gz", ("--pvalues", "-f", "bed"))]:
