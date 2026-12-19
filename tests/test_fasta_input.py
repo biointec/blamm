@@ -322,7 +322,7 @@ class FastaInputTest(unittest.TestCase):
         self.blamm("dict", "genome.fa")
         path = self.root / "genome.fa.dict"
         original = path.read_text()
-        for counts in ("-1\t3\t3\t3", "1\t1\t1\t1", "18446744073709551615\t9\t0\t0"):
+        for counts in ("6\t1\t1\t0", "-1\t3\t3\t3", "1\t1\t1\t1", "18446744073709551615\t9\t0\t0"):
             path.write_text(original.replace("2\t2\t2\t2", counts))
             self.blamm("scan", "--require-precomputed", "motifs.jaspar", "genome.fa", success=False)
     def test_invalid_threshold_tokens(self):

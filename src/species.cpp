@@ -26,6 +26,7 @@
 
 #include "species.h"
 #include "parse_number.h"
+#include "count_checksum.h"
 #include "sequence.h"
 
 using namespace std;
@@ -103,6 +104,14 @@ void Species::writeNuclProbabilities(float pseudoCount) const
         cout.precision(oldPrec);
 }
 
+static uLong compositionChecksum(const array<size_t, 4>& counts)
+{
+        uLong crc = 0;
+        for (size_t count : counts)
+                crc = updateCountChecksum(crc, count);
+        return crc;
+}
+
 void Species::write(std::ofstream& ofs) const
 {
         ofs << "SPECIES" << "\t" << name << "\n";
@@ -111,7 +120,7 @@ void Species::write(std::ofstream& ofs) const
         for (const auto& file : fastaFiles)
                 ofs << file << "\n";
 
-        ofs << "SOURCE_STAMP\t" << savedSource << "\n";
+        ofs << "SOURCE_STAMP\t" << savedSource << "\t" << compositionChecksum(nuclCounts) << "\n";
         ofs << "TOT_SEQ_LENGTH" << "\t" << getTotalSeqLength() << "\n";
 
         ofs << "NUCL_COUNT_ACGT" << "\t"
@@ -134,7 +143,7 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
                 throw runtime_error("Invalid dictionary species.");
 
         // number of fasta files
-        size_t numFastaFiles;
+        size_t numFastaFiles = 0;
         if (!(ifs >> temp) || !readSize(ifs, numFastaFiles) || !numFastaFiles || temp != "NUM_FASTA_FILES" ||
             (!directFasta.empty() && numFastaFiles != 1))
                 throw runtime_error("Invalid dictionary FASTA file count.");
@@ -152,8 +161,12 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
 
         // Legacy dictionaries lack source identities. Parse them, but let
         // prepare() rebuild in memory or reject them in strict mode.
-        if (ifs >> temp && temp == "SOURCE_STAMP")
-                ifs >> savedSource >> temp;
+        size_t checksum = 0;
+        if (ifs >> temp && temp == "SOURCE_STAMP") {
+                if (!(ifs >> savedSource) || !readSize(ifs, checksum))
+                        throw runtime_error("Invalid dictionary source stamp.");
+                ifs >> temp;
+        }
         if (temp != "TOT_SEQ_LENGTH" || !readSize(ifs, totSeqLen))
                 throw runtime_error("Invalid dictionary sequence length.");
 
@@ -166,11 +179,11 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
                         throw runtime_error("Invalid dictionary nucleotide counts.");
                 remaining -= count;
         }
-        if (remaining != 0)
+        if (remaining != 0 || (!savedSource.empty() && checksum != compositionChecksum(nuclCounts)))
                 throw runtime_error("Invalid dictionary nucleotide counts.");
 
         // sequence names
-        size_t numSequences;
+        size_t numSequences = 0;
         if (!(ifs >> temp) || !readSize(ifs, numSequences) || temp != "NUM_SEQUENCES")
                 throw runtime_error("Invalid dictionary sequence count.");
         seqNames.clear();
@@ -327,7 +340,7 @@ void SpeciesContainer::load(const string& filename, const string& directFasta)
                 throw runtime_error("Cannot open file: " + filename);
 
         // number of species
-        string temp; size_t numSpecies;
+        string temp; size_t numSpecies = 0;
         if (!(ifs >> temp) || !readSize(ifs, numSpecies) || temp != "NUM_SPECIES" || !numSpecies ||
             (!directFasta.empty() && numSpecies != 1))
                 throw runtime_error("Invalid dictionary: " + filename);
