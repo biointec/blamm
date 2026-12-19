@@ -65,6 +65,7 @@ void Species::computeNucleotideComposition()
         char2Idx[(unsigned short)'T'] = 3;
         char2Idx[(unsigned short)'t'] = 3;
 
+        savedSource = sourceStamp();
         nuclCounts.fill(0);
 
         vector<string> sequences(fastaFiles.begin(), fastaFiles.end());
@@ -109,6 +110,7 @@ void Species::write(std::ofstream& ofs) const
         for (const auto& file : fastaFiles)
                 ofs << file << "\n";
 
+        ofs << "SOURCE_STAMP\t" << savedSource << "\n";
         ofs << "TOT_SEQ_LENGTH" << "\t" << getTotalSeqLength() << "\n";
 
         ofs << "NUCL_COUNT_ACGT" << "\t"
@@ -147,8 +149,11 @@ void Species::load(std::ifstream& ifs, const string& directFasta)
                 fastaFiles.insert(directFasta.empty() ? temp : directFasta);
         }
 
-        // total sequence length
-        if (!(ifs >> temp >> totSeqLen) || temp != "TOT_SEQ_LENGTH")
+        // Legacy dictionaries lack source identities. Parse them, but let
+        // prepare() rebuild in memory or reject them in strict mode.
+        if (ifs >> temp && temp == "SOURCE_STAMP")
+                ifs >> savedSource >> temp;
+        if (temp != "TOT_SEQ_LENGTH" || !(ifs >> totSeqLen))
                 throw runtime_error("Invalid dictionary sequence length.");
 
         // nucleotide composition
@@ -244,7 +249,8 @@ void SpeciesContainer::prepare(const string& input, DictionaryMode mode)
                                         const auto& species = speciesContainer[i];
                                         const auto files = species.getSequenceFilenames();
                                         current = species.getName() == saved[i].getName() &&
-                                                  files == saved[i].getSequenceFilenames();
+                                                  files == saved[i].getSequenceFilenames() &&
+                                                  saved[i].matchesSource(species);
                                         for (const auto& file : files)
                                                 current = current && sourceIsCurrent(file, cached);
                                 }

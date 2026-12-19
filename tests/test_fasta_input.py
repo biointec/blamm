@@ -124,7 +124,7 @@ class FastaInputTest(unittest.TestCase):
         self.blamm("dict", source)
         path.write_bytes(gzip.compress(FASTA)[:-5])
         os.utime(path, (1, 1))
-        # Keep the dictionary newer than the broken input to exercise worker failures.
+        # Even a newer dictionary must not hide a changed, truncated input.
         os.utime(self.root / (source + ".dict"), None)
         for mode in [(), ("-s",)]:
             result = self.blamm("scan", *mode, "-t", "2", "motifs.jaspar", source, success=False)
@@ -299,6 +299,24 @@ class FastaInputTest(unittest.TestCase):
         (self.root / "hist_genome_one.gnu").symlink_to("/dev/full")
         result = self.blamm("hist", "motifs.jaspar", "genome.fa", success=False)
         self.assertIn("hist_genome_one.gnu", result.stderr)
+    def test_dictionary_tracks_resolved_manifest_files(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / "genome.fa").write_bytes(FASTA.replace(b"A", b"G"))
+        self.blamm("dict", "seq.mf")
+        args = [BINARY, "scan", "-t", "1", "-rt", "0", "../motifs.jaspar", "../seq.mf"]
+        strict = subprocess.run(args[:2] + ["--require-precomputed"] + args[2:],
+                                cwd=other, capture_output=True, timeout=30)
+        self.assertEqual(strict.returncode, 1)
+        subprocess.run(args, cwd=other, capture_output=True, check=True, timeout=30)
+        path = self.root / "seq.mf.dict"
+        legacy = [line for line in path.read_text().splitlines() if not line.startswith("SOURCE_STAMP")]
+        path.write_text("\n".join(legacy) + "\n")
+        self.blamm("scan", "--require-precomputed", "motifs.jaspar", "seq.mf", success=False)
+        path.unlink()
+        expected = (other / "occurrences.gff3").read_bytes()
+        subprocess.run(args, cwd=other, capture_output=True, check=True, timeout=30)
+        self.assertEqual((other / "occurrences.gff3").read_bytes(), expected)
 
 if __name__ == "__main__":
     unittest.main()
