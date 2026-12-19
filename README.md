@@ -1,5 +1,7 @@
 # BLAMM — BLAS Accelerated Motif Matching
 
+[![CPU tests](https://github.com/biointec/blamm/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/biointec/blamm/actions/workflows/ci.yml)
+
 BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32 and FP16 kernels.
 
 The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk. See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
@@ -39,6 +41,8 @@ Common build options:
 | `-DCMAKE_BUILD_TYPE=Debug` | Build with debugging information and assertions |
 
 Use a separate build directory when changing compilers or CUDA toolkits.
+
+To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite with OpenBLAS on pull requests and pushes to `master`, using GCC in Release mode (C++11) and Clang in Debug mode (C++17).
 
 ### Fused GPU backends
 
