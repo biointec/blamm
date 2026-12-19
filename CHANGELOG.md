@@ -25,6 +25,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Changed
 
+- CPU scans reuse score storage across motif tiles and use SSE where available to skip groups of scores below the threshold.
 - BLAMM now limits OpenBLAS and Intel oneMKL to one thread per call so `-t` controls CPU parallelism without shell configuration.
 - Building BLAMM requires zlib 1.2.9 or newer.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.

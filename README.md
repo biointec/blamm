@@ -2,7 +2,7 @@
 
 BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32 and FP16 kernels.
 
-See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
+The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk. See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
 
 ## Build
 
@@ -220,48 +220,45 @@ A saved **empirical** histogram uses the original interpolated score cutoff. The
 
 ## CPU and GPU performance
 
-We ran the whole-genome benchmark from [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) at `-pt 1e-4`. Each run scanned both strands of the complete [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle) with all 1,404 non-redundant [JASPAR CORE 2018](https://jaspar2018.genereg.net/downloads/) motifs. The 3,366 reference sequences contain 3,043,453,468 A/C/G/T bases.
+Scanning **all 2,633 non-redundant JASPAR CORE 2026 motifs** on both strands of the complete human hg38 reference took **19 min 4 s on CPU**, **4 min 38 s on GPU with fused FP32** and **4 min 7 s with fused FP16**. Each run wrote 1,780,568,938 matches to a 135.8 GB GFF3 file. The two fused backends were 4.1× and 4.6× as fast as the default CPU scan, respectively.
 
-| Backend | Default matrix height | Wall time | Speedup over CPU |
-| --- | ---: | ---: | ---: |
-| CPU (oneMKL) | 128 | 30 min 00 s | 1.0× |
-| GPU (cuBLAS) | 3072 | 7 min 43 s | 3.9× |
-| GPU (fused FP32) | 3072 | 3 min 33 s | 8.5× |
-| GPU (fused FP16) | 3072 | 2 min 37 s | 11.4× |
+We used an Intel Core i7-13700F (16 cores, 24 threads), one GeForce RTX 4060 Ti (8 GB) and an SSD under Ubuntu 24.04 on WSL2. The workload follows [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) with a newer motif collection. The [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle) contains 3,043,453,468 A/C/G/T bases across 3,366 sequences.
 
-We used an Intel Core i7-13700F (16 cores, 24 threads) and one NVIDIA GeForce RTX 4060 Ti (8 GB) under Ubuntu 24.04 on WSL2. All four runs used BLAMM’s default matrix sizes and 24 CPU workers.
+### End-to-end scans with per-hit output
 
-Wall time measured with GNU `time` covers one `scan` per backend, including FASTA input, background estimation, threshold calculation and writing uncompressed GFF3 to SSD. All four runs reported 994,008,922 matches and wrote about 76 GB each. BLAMM counts each motif and strand separately, including overlapping matches.
+Each time covers one invocation, including FASTA input, threshold calculation, scanning and writing uncompressed hits to the SSD. BLAMM also estimated the background during each run. All workflows used a nominal p-value threshold of 0.0001. **Hit sets and output formats differ across tools.** The timings compare complete workflows and include the cost of writing different numbers of records.
 
-Fused FP16 was 1.35× as fast as fused FP32 on this workload. The two fused backends produced identical GFF3 records, including scores, after accounting for output order.
+| Scanner | hg38 time | hg38 matches | Chromosome 1 time | Chromosome 1 matches |
+| --- | ---: | ---: | ---: | ---: |
+| BLAMM CPU, oneMKL (default height 128) | 1,143.78 s | 1,780,568,938 | 85.27 s | 134,556,472 |
+| BLAMM CPU, oneMKL (height 48) | 1,163.74 s | 1,780,568,938 | 86.64 s | 134,556,472 |
+| BLAMM GPU, cuBLAS | 758.72 s | 1,780,568,938 | 59.85 s | 134,556,472 |
+| BLAMM GPU, fused FP32 | 278.13 s | 1,780,568,938 | 23.40 s | 134,556,472 |
+| BLAMM GPU, fused FP16 | 246.57 s | 1,780,568,938 | 14.60 s | 134,556,472 |
+| MOODS 1.9.4.1 (Python) | 1,863.42 s | 3,428,052,500 | 164.44 s | 257,713,480 |
+| LightMotif 0.10.1 (Python) | 2,415.69 s | 1,952,230,182 | 191.98 s | 141,708,534 |
+| yamtk 2.3.2 | 2,932.46 s | 1,775,694,287 | 231.81 s | 134,151,068 |
+| FIMO 5.5.9 | — | — | 5,207.56 s | 133,913,141 |
 
-<details>
-<summary>Reproduce the benchmark</summary>
+BLAMM CPU was the fastest CPU workflow in this comparison. On hg38 it was 1.63× as fast as MOODS, which reported 1.93× as many hits. Against yamtk, which reported a similar number of hits, the ratio was 2.56×.
 
-We used Release builds with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. The CPU and cuBLAS timings come from commit `c92970c`, fused FP16 from `70e5bfe` and fused FP32 from `1f20a1b`. Batching up to 128 sequence offsets per kernel launch reduced fused FP32 wall time by 35% from 5 min 26 s at `70e5bfe`. Peak host memory rose from 583 MiB to 1,024 MiB.
+CPU workflows used 24 threads or processes. The MOODS and LightMotif adapters write six-column TSV. FIMO and yamtk report p-values along with their hits. We limited FIMO to chromosome 1 after that run took 87 minutes. The [benchmark report](benchmarks/README.md) explains the differences in reported matches, including how tools handle short motifs.
 
-Follow the [fused GPU build instructions](#fused-gpu-backends), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
+### Counting matches without writing individual hits
 
-Run from the repository root in Bash with at least 80 GB of free space. The thread limits below apply to individual BLAS calls. BLAMM uses its own worker threads. The commands create a fresh directory without a settings file, dictionary or histograms. Each scan replaces `occurrences.gff3`.
+BLAMM's `--count` writes forward and reverse totals for each motif. All five configurations produced byte-identical count tables on hg38.
 
-```bash
-(
-    set -e
-    blamm="$PWD/build-gpu/blamm"
-    mkdir hg38-benchmark
-    cd hg38-benchmark
-    curl -fL https://storage.googleapis.com/gcp-public-data--broad-references/hg38/v0/Homo_sapiens_assembly38.fasta -o hg38.fa
-    curl -fL https://jaspar2018.genereg.net/download/data/2018/CORE/JASPAR2018_CORE_non-redundant_pfms_jaspar.txt -o motifs.jaspar
+| BLAMM backend | hg38 count-only time | Speedup over default CPU in count-only mode |
+| --- | ---: | ---: |
+| CPU (128) | 1,139.31 s | 1.00× |
+| CPU (48) | 1,139.40 s | 1.00× |
+| cuBLAS | 729.79 s | 1.56× |
+| Fused FP32 | 258.66 s | 4.40× |
+| Fused FP16 | 175.43 s | 6.49× |
 
-    export MKL_THREADING_LAYER=GNU OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-    /usr/bin/time -f "%e s" env BLAMM_CUDA_BACKEND=fp16 "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
-    /usr/bin/time -f "%e s, %M KiB peak RSS" env BLAMM_CUDA_BACKEND=fused "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
-    /usr/bin/time -f "%e s" env BLAMM_CUDA_BACKEND=cublas "$blamm" scan -c -rc -pt 1e-4 motifs.jaspar hg38.fa
-    /usr/bin/time -f "%e s" "$blamm" scan -rc -pt 1e-4 motifs.jaspar hg38.fa
-)
-```
+The fastest count-only run took 2 min 55 s with fused FP16. Counting saved about 71 s on that backend and about 4 s on the default CPU run.
 
-</details>
+See the [reproduction instructions](benchmarks/README.md#reproduce), [raw measurements](benchmarks/results.tsv), [CPU optimization results](benchmarks/README.md#what-changed-on-the-cpu) and [historical JASPAR CORE 2018 benchmark](benchmarks/2018.md).
 
 ## Advanced settings
 
