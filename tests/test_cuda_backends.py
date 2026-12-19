@@ -124,6 +124,31 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertAlmostEqual(expected[key], actual[key], delta=0.0002)
 
     @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_fused_fp32_batch_boundaries(self):
+        # Two full batches of 128 offsets and a one-offset tail per row.
+        # Sparse hits keep batching active across rows and sequence blocks.
+        width, height = 257, 5
+        starts = [0, 127, 128, 255, 256, 257, 4 * width + 128,
+                  height * width - 1, height * width, height * width + 128]
+        sequence = list("C" * (starts[-1] + 1))
+        for i, start in enumerate(starts):
+            sequence[start] = "AG"[i % 2]
+        (self.root / "sparse.fa").write_text(">s\n" + "".join(sequence) + "\n")
+        (self.root / "sparse.jaspar").write_text(
+            ">m\nA [ 100 ]\nC [ 0 ]\nG [ 50 ]\nT [ 0 ]\n"
+        )
+        (self.root / "settings.cfg").write_text(
+            f"MATRIX_S_W {width}\nMATRIX_S_H_GPU {height}\n"
+        )
+        args = ("-at", "0", "sparse.jaspar", "sparse.fa")
+        self.run_blamm("auto", "scan", "-s", *args)
+        expected = self.matches()
+        self.assertEqual(sorted(key[2] for key in expected), starts)
+        self.assertEqual(len(set(expected.values())), 2)
+        self.run_blamm("fused", "scan", "-c", *args)
+        self.assertEqual(self.matches(), expected)
+
+    @unittest.skipUnless(FUSED, "requires fused backend")
     def test_fp16_reproduces_fused_fp32(self):
         # Odd heights require padding. All-hit scans exceed the two-matrix
         # candidate buffer and must retry without duplicating or losing hits.

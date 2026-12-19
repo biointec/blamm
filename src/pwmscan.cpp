@@ -372,14 +372,11 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                 for (int c = 0; c < thisOcc; c++, idx++) {
                         float thisScore;
                         int i = occIdx[idx] % LDR;        // row in R
-                        int j = occIdx[idx] / LDR;        // col in R
-
-                        int offset = it.first;
-                        if (fp16) {
-                                offset += j / motifContainer.size();
-                                j %= motifContainer.size();
-                        }
-                        size_t motifIdx = motifContainer.getMotifIDAtCol(j);
+                        // Fused kernels pack the offset within the batch above
+                        // the motif index. cuBLAS emits one offset at a time.
+                        size_t column = occIdx[idx] / LDR;
+                        size_t offset = it.first + column / motifContainer.size();
+                        size_t motifIdx = motifContainer.getMotifIDAtCol(column % motifContainer.size());
                         const Motif& m = motifContainer[motifIdx];
                         if (m.size() > sm.getRemainingSeqLen(i, offset))
                                 continue;
@@ -633,7 +630,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         // Batch independent offsets to amortize kernel launches and count
         // readbacks. The packed (offset, motif, row) index must fit in an int.
-        size_t batch = fp16 ? min(128, numeric_limits<int>::max() / matrixSize) : 1;
+        const bool fused = fusedDevices[devID];
+        size_t batch = fused ? min(128, numeric_limits<int>::max() / matrixSize) : 1;
         while (fp16 ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
                     : sm.getNextSeqMatrix(seqBatch)) {
 #ifdef HAVE_FUSED_CUDA
@@ -650,7 +648,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                         p.A_array[i] = d_S + 4*offset*p.LDA[i];
 
 #ifdef HAVE_FUSED_CUDA
-                        if (fusedDevices[devID]) {
+                        if (fused) {
                                 for (size_t i = 0; i < matrixTiles.size(); i++) {
                                         cudaError_t status = fp16 ? inputs.filter(
                                                 offset, steps, matrixTiles[i].colStart, p.n[i], p.k[i],
@@ -658,7 +656,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                             : fusedFP32GemmFilter(
                                                 p.A_array[i], p.B_array[i], h, p.n[i], p.k[i], p.LDB[i],
                                                 matrixTiles[i].colStart, d_R, d_threshold,
-                                                d_occIdx, d_occScore, d_nOcc, capacity);
+                                                d_occIdx, d_occScore, d_nOcc, capacity, steps);
                                         if (status != cudaSuccess)
                                                 throw runtime_error(string("Fused GEMM failed: ") + cudaGetErrorString(status));
                                 }
@@ -672,7 +670,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         int prevOcc = nOcc;
                         if (cublasGetVector(1, sizeof(int), d_nOcc, 1, &nOcc, 1) != CUBLAS_STATUS_SUCCESS)
                                 throw runtime_error("Cannot retrieve CUDA occurrence count");
-                        if (fp16 && nOcc > capacity && steps > 2) {
+                        if (fused && nOcc > capacity && steps > 2) {
                                 // Dense matches: retry this batch in pairs, which
                                 // always fit even if every window is a candidate.
                                 batch = 2;
@@ -685,7 +683,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                 throw runtime_error("CUDA occurrence buffer overflow");
                         offset_v[offset] = nOcc - prevOcc;
                         offset += steps;
-                        if (!fp16 && nOcc <= matrixSize && offset < w)
+                        if (!fused && nOcc <= matrixSize && offset < w)
                                 continue;
 
                         // get the results

@@ -34,7 +34,6 @@
 // See CUTLASS-LICENSE.txt in this directory for the license and disclaimer.
 #pragma once
 
-#include <type_traits>
 #include "cutlass/cutlass.h"
 #include "cutlass/gemm/gemm.h"
 
@@ -83,9 +82,7 @@ struct FusedGemm {
         typename Mma::IteratorA a(p.layoutA, const_cast<Input*>(p.pattern),
                                   {p.problem.m(), p.problem.k()}, thread, {motif, 0});
         // Each z slice starts one DNA base (four one-hot rows) later.
-        const Input* sequence = p.sequence;
-        if constexpr (!std::is_same_v<Input, float>)
-            sequence += size_t(blockIdx.z) * 4 * p.problem.n();
+        const Input* sequence = p.sequence + size_t(blockIdx.z) * 4 * p.problem.n();
         typename Mma::IteratorB b(p.layoutB, const_cast<Input*>(sequence),
                                   {p.problem.k(), p.problem.n()}, thread, {0, position});
         Mma mma(shared.mainLoop, thread, warp, lane);

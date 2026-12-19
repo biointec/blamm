@@ -9,7 +9,7 @@ cudaError_t initializeFused(int device, bool fp16);
 cudaError_t fusedFP32GemmFilter(const float* sequence, const float* pattern,
         int height, int motifs, int k, int patternStride, int motifOffset,
         float* scoreWorkspace, const float* thresholds, int* indices,
-        float* scores, int* count, int capacity);
+        float* scores, int* count, int capacity, int batch);
 
 // Device-local padded inputs for the Tensor Core candidate filter.
 class FP16Inputs {

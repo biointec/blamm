@@ -78,7 +78,7 @@ template<class Kernel>
 cudaError_t launch(const typename Kernel::Element* sequence, const typename Kernel::Element* pattern,
         int height, int motifs, int k, int patternStride, int motifOffset,
         float* scoreWorkspace, const float* thresholds, int* indices,
-        float* scores, int* count, int capacity, int batch = 1) {
+        float* scores, int* count, int capacity, int batch) {
     using Shape = typename Kernel::Shape;
     using Visitor = typename Kernel::Visitor;
     if (height <= 0 || motifs <= 0 || k <= 0 || patternStride < k || motifOffset < 0 ||
@@ -134,9 +134,9 @@ cudaError_t initializeFused(int device, bool fp16) {
 cudaError_t fusedFP32GemmFilter(const float* sequence, const float* pattern,
         int height, int motifs, int k, int patternStride, int motifOffset,
         float* scoreWorkspace, const float* thresholds, int* indices,
-        float* scores, int* count, int capacity) {
+        float* scores, int* count, int capacity, int batch) {
     return launch<FP32>(sequence, pattern, height, motifs, k, patternStride, motifOffset,
-                        scoreWorkspace, thresholds, indices, scores, count, capacity);
+                        scoreWorkspace, thresholds, indices, scores, count, capacity, batch);
 }
 
 FP16Inputs::~FP16Inputs() {
