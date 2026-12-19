@@ -699,7 +699,7 @@ vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomp
                 const string filename = histdir + motifContainer.histogramName(species.getName(), motif) + ".dat";
                 const string model = motifContainer.histogramModel(motif, settings.pseudocount);
                 ScoreHistogram hist;
-                const auto status = hist.loadHistogram(filename, model, sample);
+                const auto status = hist.loadHistogram(filename, model, sample, motif);
                 if (status == ScoreHistogram::LoadResult::Loaded) {
                         result.push_back(hist.getScoreCutoff(pvalue));
                         continue;

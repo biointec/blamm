@@ -157,7 +157,7 @@ public:
          */
         enum class LoadResult { Missing, Incompatible, Loaded };
         LoadResult loadHistogram(const std::string& filename, const std::string& model,
-                                 const std::string& sample);
+                                 const std::string& sample, const Motif& motif);
 };
 
 // ============================================================================

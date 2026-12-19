@@ -375,6 +375,18 @@ class FastaInputTest(unittest.TestCase):
             path.write_text("\n".join(rows) + "\n")
             result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Invalid histogram data", result.stderr)
+    def test_histogram_grid_matches_model(self):
+        self.blamm("dict", "genome.fa")
+        self.blamm("hist", "motifs.jaspar", "genome.fa")
+        path = self.root / "hist_genome_one.dat"
+        original = path.read_text().splitlines()
+        for index, value in [(0, "250 999 1000"), (1, "1234 " + original[1].split()[1])]:
+            rows = original.copy()
+            rows[index] = value
+            path.write_text("\n".join(rows) + "\n")
+            result = self.blamm("scan", "--require-precomputed", "-pt", "0.3",
+                                "motifs.jaspar", "genome.fa", success=False)
+            self.assertIn("Invalid histogram score grid", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

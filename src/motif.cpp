@@ -147,7 +147,8 @@ void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& b
 }
 
 ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
-                                                         const string& model, const string& sample)
+                                                         const string& model, const string& sample,
+                                                         const Motif& motif)
 {
         ifstream ifs(filename.c_str());
         if (!ifs) {
@@ -170,6 +171,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         delete [] counts;
         counts = storage;
 
+        bool validGrid = minScore == motif.getMinScore() && maxScore == motif.getMaxScore();
         size_t total = 0;
         for (size_t i = 0; i < numBins; i++) {
                 double bin;
@@ -177,6 +179,10 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
                 if (!(ifs >> bin) || !isfinite(bin) || !readSize(ifs, val) ||
                     val > numeric_limits<size_t>::max() - total)
                         throw runtime_error("Invalid histogram data: " + filename);
+                // Centers are serialized with nine significant digits.
+                const double expected = (0.5 + i) * width + minScore;
+                if (abs(bin - expected) > 5.1e-9 * abs(expected))
+                        validGrid = false;
                 total += val;
                 counts[i] = val;
         }
@@ -187,6 +193,8 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         const string prefix = "# BLAMM-v1 " + model;
         if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
                 return LoadResult::Incompatible;
+        if (!validGrid)
+                throw runtime_error("Invalid histogram score grid: " + filename);
         return LoadResult::Loaded;
 }
 
