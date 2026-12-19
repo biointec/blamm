@@ -403,6 +403,12 @@ class FastaInputTest(unittest.TestCase):
         path.write_bytes(b">one\r\n4 3 2 1\r\n")
         self.blamm("hist", "motifs.cb", "genome.fa")
         self.assertTrue((self.root / "hist_genome_one.dat").exists())
+    def test_manifest_rejects_unexpected_extra_paths(self):
+        path = self.root / "seq.mf"
+        path.write_text("group genome.fa missing.fa\n")
+        self.blamm("dict", "seq.mf", success=False)
+        path.write_text("group genome.fa # comment\n")
+        self.blamm("dict", "seq.mf")
 
 if __name__ == "__main__":
     unittest.main()

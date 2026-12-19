@@ -238,7 +238,8 @@ void SpeciesContainer::prepare(const string& input, DictionaryMode mode)
                         string name, path;
                         if (!(row >> name))
                                 continue;
-                        if (!(row >> path))
+                        string extra;
+                        if (!(row >> path) || ((row >> extra) && extra.front() != '#'))
                                 throw runtime_error("Expected a group and FASTA filename in " + input);
                         addSeqFile(name, path);
                 }
