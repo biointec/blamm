@@ -310,7 +310,7 @@ Smaller CPU matrices can improve cache reuse. Taller GPU matrices process more s
 
 ## Citing BLAMM
 
-If you use BLAMM in your research, please cite the original paper.
+If you use BLAMM in your research, please cite the original paper. Use GitHub’s **Cite this repository** menu to copy the citation in APA or BibTeX format, or download the [citation metadata](CITATION.cff).
 
 Fostier, J. [BLAMM: BLAS-based algorithm for finding position weight matrix occurrences in DNA sequences on CPUs and GPUs](https://link.springer.com/article/10.1186/s12859-020-3348-6). *BMC Bioinformatics* **21** (Suppl 2), 81 (2020).
 
