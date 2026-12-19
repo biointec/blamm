@@ -18,9 +18,10 @@ namespace {
 
 // Databases often publish rounded frequencies. Normalize small rounding
 // errors while rejecting counts, negative values and incomplete rows.
-bool normalize(array<double, 4>& values)
+template<typename T>
+bool normalize(array<T, 4>& values)
 {
-        const double sum = accumulate(values.begin(), values.end(), 0.0);
+        const T sum = accumulate(values.begin(), values.end(), T(0));
         if (!isfinite(sum) || abs(sum - 1.0) > 0.01)
                 return false;
         for (auto& value : values) {

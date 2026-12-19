@@ -28,6 +28,7 @@
 #include <cstring>
 #include <functional>
 #include <cmath>
+#include <atomic>
 #include <limits>
 #include <cstdlib>
 #include <exception>
@@ -67,12 +68,12 @@ void PWMScan::printUsage() const
         cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n";
         cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n";
         cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
-        cout << "      \t--require-precomputed\tuse only saved dictionaries and histograms\n\n";
+        cout << "      \t--require-precomputed\trequire compatible dictionaries and histograms\n\n";
 
         cout << " [options arg]\n";
         cout << "  -at\t--absthreshold\tset the minimal absolute score for a motif occurrence\n";
         cout << "  -rt\t--relthreshold\tset the minimal relative score [0..1] for a motif occurrence (default = 0.95)\n";
-        cout << "  -pt\t--pthreshold\tcompute the motif score threshold from p-value [0..1]\n";
+        cout << "  -pt\t--pthreshold\tset the maximum theoretical p-value [0..1] or use saved empirical cutoffs\n";
         cout << "  -t\t--numthreads\tset the number of parallel threads [default = #cores]\n\n";
 
         cout << " [file_options]\n";
@@ -246,16 +247,27 @@ void PWMScan::appendOccurrence(vector<MotifOccurrence>& occurrences, size_t moti
                                const char* window) const
 {
         const Motif& motif = motifContainer[motifID];
+        const PvalueTable* table = pvalueTables.empty() ? nullptr : &pvalueTables[motifID];
+        const bool theoretical = table && table->filters();
         if (!maxScoreOnly) {
                 const float cutoff = motif.getThreshold();
                 if (abs(score) <= motif.getScoreError() ||
                     (!allScores && abs(score - cutoff) <= motif.getScoreError()))
                         score = motif.checkedScore(window);
-                if (!allScores && !(score >= cutoff))
+                if (!theoretical && !allScores && !(score >= cutoff))
                         return;
         }
         const char strand = motif.isRevCompl() ? '-' : '+';
-        const unsigned int index = reportPvalues ? pvalueTables[motifID].index(window) : 0;
+        // Matrix thresholds are FP32 candidate filters. Decide inclusivity
+        // using the same loss and ties as the reported theoretical probability.
+        unsigned int index = 0;
+        if (theoretical || reportPvalues) {
+                const double loss = table->loss(window);
+                if (theoretical && !table->accepts(loss))
+                        return;
+                if (reportPvalues)
+                        index = table->index(loss);
+        }
         occurrences.emplace_back(motifID, speciesID, pos.getSeqIndex(), pos.getSeqPos(),
                                  strand, score, index);
 }
@@ -281,7 +293,9 @@ void PWMScan::writeOccToDisk(const std::vector<MotifOccurrence>& occurrences)
                                 oss << '.';
                         oss << '\t' << o.getStrand() << "\t.\tName=" << gffMotifNames[o.getMotifID()];
                         if (reportPvalues)
-                                oss << ";pvalue=" << pvalueTables[o.getMotifID()].probability(o.getPvalueIndex());
+                                oss << ";pvalue=" << setprecision(numeric_limits<double>::max_digits10)
+                                    << pvalueTables[o.getMotifID()].probability(o.getPvalueIndex())
+                                    << setprecision(numeric_limits<float>::max_digits10);
                         oss << '\n';
                 } else {
                         const auto& range = bedScoreRanges[o.getMotifID()];
@@ -307,7 +321,10 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
         if (allScores)
                 return -numeric_limits<float>::infinity();
         // Include possible ties in both CPU and CUDA candidate lists.
-        return motif.getThreshold() - motif.getScoreError();
+        const float cutoff = motif.getThreshold();
+        if (!isfinite(cutoff))
+                return cutoff;
+        return nextafterf(cutoff - motif.getScoreError(), -numeric_limits<float>::infinity());
 }
 
 void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
@@ -700,33 +717,61 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 }
 #endif
 
-vector<float> PWMScan::pvalueCutoffs(const Species& species, bool requirePrecomputed) const
+vector<PWMScan::Cutoff> PWMScan::histogramCutoffs(const Species& species, bool requirePrecomputed) const
 {
-        vector<float> result;
+        vector<Cutoff> result;
         const string sample = species.sourceStamp();
-        size_t computed = 0;
         for (const auto& motif : motifContainer) {
                 const string filename = histdir + motifContainer.histogramName(species.getName(), motif) + ".dat";
                 const string model = motifContainer.histogramModel(motif, settings.pseudocount);
                 ScoreHistogram hist;
                 const auto status = hist.loadHistogram(filename, model, sample, motif);
-                if (status == ScoreHistogram::LoadResult::Loaded) {
-                        result.push_back(hist.getScoreCutoff(pvalue));
+                if (status == ScoreHistogram::LoadResult::Empirical) {
+                        result.push_back({true, hist.getScoreCutoff(pvalue)});
                         continue;
                 }
-                if (requirePrecomputed) {
+                if (requirePrecomputed && status != ScoreHistogram::LoadResult::Theoretical) {
                         const string reason = status == ScoreHistogram::LoadResult::Missing ?
                                               "Missing histogram: " : "Incompatible histogram: ";
                         throw runtime_error(reason + filename + ". Run blamm hist first.");
                 }
-                ScoreHistogram theoretical(motif.getMinScore(), motif.getMaxScore(), ScoreHistogram::defaultBins);
-                theoretical.addTheoretical(motif, motifContainer.getBackground());
-                result.push_back(theoretical.getScoreCutoff(pvalue));
-                ++computed;
+                // A saved theoretical histogram validates the model in strict
+                // mode. Its plotting bins never determine a theoretical cutoff.
+                result.push_back({false, 0});
         }
-        if (computed)
-                cout << "Computed " << computed << " theoretical histogram(s) in memory.\n";
         return result;
+}
+
+void PWMScan::preparePvalues(const vector<Cutoff>& cutoffs)
+{
+        pvalueTables.clear();
+        pvalueTables.resize(motifContainer.size());
+        const auto& background = motifContainer.getPreciseBackground();
+        atomic<size_t> next(0);
+        auto build = [&]() {
+                for (size_t i; (i = next.fetch_add(1)) < motifContainer.size(); ) {
+                        const bool filter = !cutoffs.empty() && !cutoffs[i].empirical;
+                        if (filter || reportPvalues)
+                                pvalueTables[i] = PvalueTable(motifContainer[i], background,
+                                                              filter ? pvalue : 1.0, reportPvalues);
+                }
+        };
+        // Build once per group. Workers own disjoint tables and all join
+        // before any scan or output worker can access them.
+        const size_t count = min(numThreads, motifContainer.size());
+        vector<future<void>> workers;
+        for (size_t i = 1; i < count; ++i)
+                workers.push_back(async(launch::async, build));
+        build();
+        for (auto& worker : workers)
+                worker.get();
+
+        size_t bounded = 0;
+        for (const auto& table : pvalueTables)
+                if (table.usesBounds())
+                        ++bounded;
+        if (bounded)
+                cout << "Using conservative p-value bounds for " << bounded << " oriented motif(s).\n";
 }
 
 PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
@@ -922,11 +967,11 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         checkOutputPaths(motifFilename, argv[argc-1]);
 
         // Validate every group before touching either output or writing a pipe header.
-        vector<vector<float>> cutoffs;
+        vector<vector<Cutoff>> cutoffs;
         if (pvalueSpecified && !allScores && pvalue > 0) {
                 for (const auto& species : speciesContainer) {
                         motifContainer.generateWeights(species, settings.pseudocount);
-                        cutoffs.push_back(pvalueCutoffs(species, requirePrecomputed));
+                        cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
                 }
         }
 
@@ -953,7 +998,16 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 // compute PWMs and generate the pattern matrix
                 motifContainer.generateMatrix(species, settings.pseudocount, maxScoreOnly);
 
-                //motifContainer.writePossumFile("jaspar.possum");
+                // Use the same double-precision weights for borderline
+                // candidates and for the theoretical score distribution.
+                if (!maxScoreOnly || reportPvalues)
+                        for (auto& motif : motifContainer)
+                                motif.prepareScoreCheck(motifContainer.getPreciseBackground(), settings.pseudocount);
+
+                if (!cutoffs.empty())
+                        preparePvalues(cutoffs[speciesID]);
+                else if (reportPvalues && !(pvalueSpecified && pvalue == 0))
+                        preparePvalues({});
 
                 // set or compute the thresholds
                 if (absThSpecified) {
@@ -977,22 +1031,13 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 else if (pvalue == 0)
                                         motif.setThreshold(numeric_limits<float>::infinity());
                                 else
-                                        motif.setThreshold(cutoffs[speciesID][i]);
+                                        motif.setThreshold(pvalueTables[i].filters() ? pvalueTables[i].cutoff() :
+                                                           cutoffs[speciesID][i].score);
                                 ++i;
                         }
                 }
 
-                if (!maxScoreOnly)
-                        for (auto& motif : motifContainer)
-                                motif.prepareScoreCheck(motifContainer.getPreciseBackground(), settings.pseudocount);
-
                 // Prepare immutable output metadata before starting this group's workers.
-                if (reportPvalues) {
-                        pvalueTables.clear();
-                        pvalueTables.reserve(motifContainer.size());
-                        for (const auto& motif : motifContainer)
-                                pvalueTables.emplace_back(motif, motifContainer.getPreciseBackground(), settings.pseudocount);
-                }
                 if (outputFormat == OutputFormat::Gff3) {
                         gffSeqNames.clear();
                         for (const auto& name : species.getSeqNames())

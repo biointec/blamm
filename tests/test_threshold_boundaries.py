@@ -100,6 +100,15 @@ class ThresholdBoundariesTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.scan(mode, "-rt", "1").keys(), expected)
 
+    def test_inclusive_pvalue_ties_across_backends(self):
+        self.sequences("AACCNNGGTT")
+        self.motifs({"tie": [[100, 100, 0, 0]] * 2})
+        expected = {("tie", i, i + 2, "+" if i < 4 else "-") for i in (0, 1, 2, 6, 7, 8)}
+        for mode in MODES:
+            self.assertFalse(self.scan(mode, "-pt", "0.249999999999"))
+            for flags in [(), ("--pvalues",)]:
+                self.assertEqual(self.scan(mode, "-pt", "0.25", *flags).keys(), expected)
+
     def test_pvalue_endpoints_with_empty_tail_bins_and_legacy_histograms(self):
         self.sequences("ACGT" * 8)
         self.motifs({"short": [[4, 3, 2, 1]], "long": [[4, 3, 2, 1]] * 16})

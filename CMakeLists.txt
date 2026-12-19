@@ -18,7 +18,7 @@ configure_file(cmake/config.h.in generated/config.h @ONLY)
 
 add_executable(blamm
     src/dict.cpp src/hist.cpp src/blstools.cpp src/bls.cpp src/phylotree.cpp
-    src/matrix.cpp src/pwmscan.cpp src/motif.cpp src/meme.cpp src/sequence.cpp src/ortho.cpp
+    src/matrix.cpp src/pvalue.cpp src/pwmscan.cpp src/motif.cpp src/meme.cpp src/sequence.cpp src/ortho.cpp
     src/species.cpp src/settings.cpp)
 target_compile_features(blamm PRIVATE cxx_std_11)
 set_target_properties(blamm PROPERTIES CXX_EXTENSIONS OFF)

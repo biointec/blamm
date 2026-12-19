@@ -106,26 +106,26 @@ BLAMM takes each sequence identifier from the FASTA header up to the first white
 
 ### Optional preprocessing
 
-`scan` reuses a saved dictionary and any matching score histograms. It computes a missing dictionary in memory by reading the sequences once before scanning. With `-pt`, it also computes any missing theoretical histograms in memory. This works for both FASTA files and manifests.
-
-For repeated scans, save the dictionary and histograms once with
+`scan` reads a saved dictionary when available. Otherwise it reads the sequences once before scanning to build a dictionary in memory. To save that pass on repeated scans, run
 
 ```bash
 blamm dict hg38.fa.gz
-blamm hist motifs.jaspar hg38.fa.gz
 ```
 
-The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. Histograms are saved per group and motif. BLAMM checks the manifest and the identity, size and timestamps of each FASTA file before reusing a dictionary. Older dictionaries without file identities are rebuilt in memory. Run `blamm dict` again before using `--require-precomputed`. Regenerate saved histograms after upgrading to the corrected integer score grid. Both file types include a checksum of their counts to detect accidental changes. Each new histogram ends with a `BLAMM-v2` comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. BLAMM checks the manifest and the identity, size and timestamps of each FASTA file before reusing a dictionary. Older dictionaries without file identities are rebuilt in memory. Run `blamm dict` again before using `--require-precomputed`.
 
-A scan treats incompatible histograms and older files without this metadata as missing and computes theoretical replacements in memory. Use `scan --require-precomputed` to stop before writing output if required files are missing or incompatible. This is especially useful for empirical histograms. Regenerate those files with `hist -e` after upgrading or changing the input.
-
-By default, histograms are theoretical distributions computed from the background nucleotide probabilities. To estimate them from the input sequences instead:
+Theoretical `-pt` scans compute probabilities directly from the motif and background. You can skip `hist` for these scans. Run `hist` to plot a theoretical score distribution, or use `hist -e` to estimate a distribution from sampled sequences and **use it for filtering**.
 
 ```bash
+blamm hist motifs.jaspar hg38.fa.gz
 blamm hist -e -l 20000000 motifs.jaspar sequences.mf
 ```
 
-`-l` sets the number of nucleotides sampled per group; its default is 10 million. `-b` sets the number of histogram bins, with a default of 250. Use `-H path/to/histograms` to write the files into an existing directory.
+`-l` sets the number of nucleotides sampled per group (default 10 million). `-b` sets the number of histogram bins (default 250). These options affect empirical cutoffs and plots. Theoretical scan results are independent of both settings. Use `-H path/to/histograms` to write the files into an existing directory and pass the same directory to `scan`.
+
+With `0 < p < 1`, `scan -pt p` uses each compatible empirical histogram it finds. It computes a theoretical cutoff for each remaining motif and strand, including when a file is missing or incompatible. Use `--require-precomputed` to stop before writing output if a dictionary or required histogram is missing or incompatible. This mode still requires matching histogram files for interior p-value thresholds. A theoretical file validates the model, while the scan computes the cutoff in memory. Regenerate empirical histograms with `hist -e` after changing inputs.
+
+Dictionaries and histograms include a checksum of their counts. Each new histogram ends with a `BLAMM-v2` comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
 
 The `hist` command writes separate distributions for the forward strand (`hist_GROUP_MOTIF.dat`) and reverse strand (`hist-rc_GROUP_MOTIF.dat`), each with a `.gnu` plotting script. The two distributions can differ when the background is asymmetric or the sampled sequences favor one strand. A forward-only scan reads only the forward distribution. The filenames retain the full motif identifier, including suffixes such as `__12`.
 
@@ -139,11 +139,13 @@ Choose one threshold option:
 
 | Option | Meaning |
 | --- | --- |
-| `-pt p` | Convert a p-value into a score threshold for each motif using its histogram |
+| `-pt p` | Accept theoretical p-values up to `p`, or use a saved empirical cutoff |
 | `-rt f` | Place the threshold at fraction `f` between each motif's minimum and maximum score |
 | `-at score` | Use the same absolute score threshold for every motif |
 
-Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA. Histograms are needed only for `-pt`. If they are stored elsewhere, pass the same `-H` directory to the scan command.
+Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA.
+
+For theoretical `-pt`, all words tied at a score share the same p-value. For example, a unique best word of length six under a uniform background has probability `1/4096`. At `-pt 0.0001` that motif has no matches and its threshold is `inf`. At `-pt 0.000244140625` the best word qualifies. The endpoints `-pt 0` and `-pt 1` accept no words and all valid words, respectively.
 
 Useful scan options are `-rc` for both strands, `-t` for the worker count, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
 
@@ -193,7 +195,11 @@ blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
 
 Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
 
-BLAMM uses dynamic programming to compute probabilities for the 1,024 highest distinct PWM scores directly. For lower scores, it uses a fine score grid to limit memory use. Reporting works with any threshold and leaves matches and raw scores unchanged. Since `-pt` uses a separate histogram for filtering, a reported p-value can exceed the requested cutoff.
+Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Filtering stops once the cumulative probability exceeds the cutoff. The calculation uses floating-point arithmetic and groups scores that are indistinguishable at numerical precision.
+
+To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct scores for lengths up to 10, 8,192 for lengths 11–16, and 2,048 for longer motifs. If more scores are needed, it reports how many distributions use a conservative bound. For these lower scores, BLAMM rounds each position's loss from the best score down on a fine grid. This can only increase the estimated tail probability, up to numerical roundoff. Some borderline hits can therefore be omitted. Adding `--pvalues` leaves the selected matches and raw scores unchanged.
+
+A saved **empirical** histogram uses the original interpolated score cutoff. The reported `--pvalues` still use the theoretical background model and can exceed an empirical `-pt` cutoff.
 
 ## Advanced settings
 
