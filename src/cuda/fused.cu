@@ -1,5 +1,6 @@
 // FP32 and mixed-precision GEMM with thresholding and match compaction in the epilogue.
 #include "fused.h"
+#include "resources.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -98,11 +99,6 @@ cudaError_t launch(const typename Kernel::Element* sequence, const typename Kern
     return cudaGetLastError();
 }
 
-void check(cudaError_t status) {
-    if (status != cudaSuccess)
-        throw std::runtime_error(std::string("FP16 CUDA: ") + cudaGetErrorString(status));
-}
-
 // Pack eight half elements per 128-bit CUTLASS load. Padded sequence rows
 // are masked in the visitor and the last unused base is multiplied by zero.
 __global__ void encode(const char* bases, size_t length, int width, int height,
@@ -139,13 +135,8 @@ cudaError_t fusedFP32GemmFilter(const float* sequence, const float* pattern,
                         scoreWorkspace, thresholds, indices, scores, count, capacity, batch);
 }
 
-FP16Inputs::~FP16Inputs() {
-    if (pattern) cudaFree(pattern);
-    if (sequence) cudaFree(sequence);
-    if (bases) cudaFree(bases);
-}
-
-void FP16Inputs::prepare(const float* weights, int rows, int motifs, int h, int w) {
+void FP16Inputs::prepare(CudaResources& resources, const float* weights, int rows,
+                         int motifs, int h, int w) {
     stride = aligned(rows);
     height = h;
     width = w;
@@ -172,19 +163,20 @@ void FP16Inputs::prepare(const float* weights, int rows, int motifs, int h, int 
         if (roundedPeak * (rows / 4) > step * 0x1p24)
             throw std::runtime_error("Motif exceeds exact FP16 filter range. Use the fused FP32 backend.");
     }
-    const size_t bytes = packed.size() * sizeof(__half);
-    check(cudaMalloc(&pattern, bytes));
-    check(cudaMemcpy(pattern, packed.data(), bytes, cudaMemcpyHostToDevice));
-    check(cudaMalloc(&bases, size_t(width) * height + rows / 4 - 1));
-    check(cudaMalloc(&sequence, (size_t(width - 1) * 4 + stride) * aligned(height) * sizeof(__half)));
+    pattern = resources.allocate<__half>(packed.size(), "cudaMalloc FP16 motifs");
+    checkCuda(cudaMemcpy(pattern, packed.data(), packed.size() * sizeof(__half), cudaMemcpyHostToDevice),
+              "cudaMemcpy FP16 motifs");
+    bases = resources.allocate<char>(size_t(width) * height + rows / 4 - 1, "cudaMalloc bases");
+    sequence = resources.allocate<__half>((size_t(width - 1) * 4 + stride) * aligned(height),
+                                          "cudaMalloc FP16 sequence");
 }
 
 void FP16Inputs::upload(const char* data, size_t length) {
-    check(cudaMemcpy(bases, data, length, cudaMemcpyHostToDevice));
+    checkCuda(cudaMemcpy(bases, data, length, cudaMemcpyHostToDevice), "cudaMemcpy bases");
     size_t total = size_t(aligned(height)) * (width - 1 + stride / 4);
     encode<<<(total + 255) / 256, 256>>>(bases, length, width, height, aligned(height),
                                         total, static_cast<__half*>(sequence));
-    check(cudaGetLastError());
+    checkCuda(cudaGetLastError(), "FP16 sequence encoding kernel");
 }
 
 cudaError_t FP16Inputs::filter(int offset, int batch, int motifOffset, int motifs, int k,

@@ -11,6 +11,8 @@ cudaError_t fusedFP32GemmFilter(const float* sequence, const float* pattern,
         float* scoreWorkspace, const float* thresholds, int* indices,
         float* scores, int* count, int capacity, int batch);
 
+class CudaResources;
+
 // Device-local padded inputs for the Tensor Core candidate filter.
 class FP16Inputs {
     void *pattern = nullptr, *sequence = nullptr;
@@ -21,9 +23,9 @@ public:
     FP16Inputs() = default;
     FP16Inputs(const FP16Inputs&) = delete;
     FP16Inputs& operator=(const FP16Inputs&) = delete;
-    ~FP16Inputs();
 
-    void prepare(const float* weights, int rows, int motifs, int h, int w);
+    void prepare(CudaResources& resources, const float* weights, int rows,
+                 int motifs, int h, int w);
     void upload(const char* data, size_t length);
     cudaError_t filter(int offset, int batch, int motifOffset, int motifs, int k,
                        float* workspace, const float* thresholds, int* indices,

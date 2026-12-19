@@ -316,15 +316,17 @@ public:
          * @param handle cublas handle
          * @param p sgemm batch paramters
          */
-        static void sgemm_batch_cuda(cublasHandle_t handle,
-                                     const SgemmBatchParams& p)
+        static cublasStatus_t sgemm_batch_cuda(cublasHandle_t handle, const SgemmBatchParams& p)
         {
-                for (int i = 0; i < p.groupCount; i++)
-                        cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, p.m[i],
+                for (int i = 0; i < p.groupCount; i++) {
+                        cublasStatus_t status = cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, p.m[i],
                                     p.n[i], p.k[i], &p.alpha[i], p.A_array[i],
                                     p.LDA[i], p.B_array[i], p.LDB[i], &p.beta[i],
                                     p.C_array[i], p.LDC[i]);
-
+                        if (status != CUBLAS_STATUS_SUCCESS)
+                                return status;
+                }
+                return CUBLAS_STATUS_SUCCESS;
         }
 #endif
 };

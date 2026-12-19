@@ -50,15 +50,15 @@
 #include "species.h"
 
 #ifdef HAVE_CUDA
-        #include <cuda_runtime.h>
+#include "cuda/resources.h"
+extern cudaError_t kernel_wrapper(float *R, int m, int n, float *threshold,
+                                  int* occIdx, float* occScore, int *nOcc);
 #ifdef HAVE_FUSED_CUDA
         #include "cuda/fused.h"
 #endif
 #endif
 
 using namespace std;
-
-extern void kernel_wrapper(float *R, int m, int n, float *threshold, int* occIdx, float* occScore, int *nOcc);
 
 void PWMScan::printUsage() const
 {
@@ -596,71 +596,56 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
 void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                ProgressIndicator& progInd, FastaBatch& seqBatch)
 {
-        float *d_P = 0, *d_S = 0, *d_R = 0;
-        float *d_threshold = 0, *d_occScore = 0;
-        int *d_occIdx = 0, *d_nOcc = 0;
+        const size_t overlap = motifContainer.getMaxMotifLen() - 1;
+        const size_t w = settings.matrix_S_w;
+        const size_t h = settings.matrix_S_h_gpu;
+        const bool fused = fusedDevices[devID];
 
-        size_t overlap = motifContainer.getMaxMotifLen() - 1;
-        size_t w = settings.matrix_S_w;
-        size_t h = settings.matrix_S_h_gpu;
+        checkCuda(cudaSetDevice(devID), "cudaSetDevice");
+        CudaResources resources;
+        cublasHandle_t handle = fused ? nullptr : resources.createBlas();
 
-        // set CUDA device for this thread
-        cudaSetDevice(devID);
-
-        // create a CUBLAS handle
-        cublasHandle_t handle;
-        cublasCreate(&handle);
-
-        // pattern matrix
         const Matrix& P = motifContainer.getMatrix();
         SeqMatrix sm(h, w, overlap);
+        float *d_P = nullptr, *d_S = nullptr;
 #ifdef HAVE_FUSED_CUDA
         FP16Inputs inputs;
         if (fp16)
-                inputs.prepare(P.getData(), P.nRows(), P.nCols(), h, w);
+                inputs.prepare(resources, P.getData(), P.nRows(), P.nCols(), h, w);
 #endif
+        const size_t sequenceSize = 4 * (w + overlap) * h;
         if (!fp16) {
-                if (cudaMalloc((void **)&d_P, P.nRows() * P.nCols() * sizeof(float)) != cudaSuccess)
-                        throw runtime_error("Cannot allocate memory on CUDA device for P\n");
-                cublasSetVector(P.nRows() * P.nCols(), sizeof(float), P.getData(), 1, d_P, 1);
-                if (cudaMalloc((void **)&d_S, 4*(w + overlap) * h * sizeof(float)) != cudaSuccess)
-                        throw runtime_error("Cannot allocate memory on CUDA device for S\n");
+                const size_t patternSize = P.nRows() * P.nCols();
+                d_P = resources.allocate<float>(patternSize, "cudaMalloc motifs");
+                checkCuda(cudaMemcpy(d_P, P.getData(), patternSize * sizeof(float), cudaMemcpyHostToDevice),
+                          "cudaMemcpy motifs");
+                d_S = resources.allocate<float>(sequenceSize, "cudaMalloc sequence");
         }
 
         // The occurrence buffer holds two full score matrices.
         const int matrixSize = h * P.nCols();
         const int capacity = 2 * matrixSize;
-        if (cudaMalloc((void **)&d_R, matrixSize * sizeof(float)) != cudaSuccess)
-                throw runtime_error("Cannot allocate memory on CUDA device for R\n");
+        float* d_R = resources.allocate<float>(matrixSize, "cudaMalloc score matrix");
 
-        // set the thresholds
-        float *threshold = new float[P.nCols()];
+        vector<float> threshold(P.nCols());
         for (size_t i = 0; i < P.nCols(); i++) {
                 size_t motifID = motifContainer.getMotifIDAtCol(i);
                 const Motif& m = motifContainer[motifID];
                 threshold[i] = getMatrixThreshold(m);
         }
 
-        if (cudaMalloc((void **)&d_threshold, P.nCols() * sizeof(float)) != cudaSuccess)
-                throw runtime_error("Cannot allocate memory on CUDA device for threshold\n");
-        cublasSetVector(P.nCols(), sizeof(float), threshold, 1, d_threshold, 1);
-        delete [] threshold;
+        float* d_threshold = resources.allocate<float>(P.nCols(), "cudaMalloc thresholds");
+        checkCuda(cudaMemcpy(d_threshold, threshold.data(), P.nCols() * sizeof(float), cudaMemcpyHostToDevice),
+                  "cudaMemcpy thresholds");
 
-        // data structures for the occurrences
         vector<MotifOccurrence> occurrences;
-        float *occScore = fp16 ? nullptr : new float[capacity];
-        if (!fp16 && cudaMalloc((void **)&d_occScore, capacity * sizeof(float)) != cudaSuccess)
-                throw runtime_error("Cannot allocate memory on CUDA device for occurrence scores\n");
-
-        int *occIdx = new int[capacity];
-        if (cudaMalloc((void **)&d_occIdx, capacity * sizeof(int)) != cudaSuccess)
-                throw runtime_error("Cannot allocate memory on CUDA device for occurrence indices\n");
-
+        unique_ptr<float[]> occScore(fp16 ? nullptr : new float[capacity]);
+        unique_ptr<int[]> occIdx(new int[capacity]);
+        float* d_occScore = fp16 ? nullptr : resources.allocate<float>(capacity, "cudaMalloc scores");
+        int* d_occIdx = resources.allocate<int>(capacity, "cudaMalloc indices");
+        int* d_nOcc = resources.allocate<int>(1, "cudaMalloc occurrence count");
         int nOcc = 0;
-        if (cudaMalloc((void **)&d_nOcc, sizeof(int)) != cudaSuccess)
-                throw runtime_error("Cannot allocate memory on CUDA device for number of occurrences\n");
-        if (cudaMemset(d_nOcc, 0, sizeof(int)) != cudaSuccess)
-                throw runtime_error("Cannot reset CUDA occurrence count");
+        checkCuda(cudaMemset(d_nOcc, 0, sizeof(int)), "cudaMemset occurrence count");
 
         // set the BLAS parameters
         const auto matrixTiles = motifContainer.getMatrixTiles();
@@ -701,7 +686,6 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         // Batch independent offsets to amortize kernel launches and count
         // readbacks. The packed (offset, motif, row) index must fit in an int.
-        const bool fused = fusedDevices[devID];
         size_t batch = fused ? min(128, numeric_limits<int>::max() / matrixSize) : 1;
         while (fp16 ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
                     : sm.getNextSeqMatrix(seqBatch)) {
@@ -710,7 +694,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         inputs.upload(sm.block.data(), sm.block.size());
                 else
 #endif
-                        cublasSetVector(4*(w + overlap)*h, sizeof(float), sm.S.getData(), 1, d_S, 1);
+                        checkCuda(cudaMemcpy(d_S, sm.S.getData(), sequenceSize * sizeof(float),
+                                             cudaMemcpyHostToDevice), "cudaMemcpy sequence");
 
                 for (size_t offset = 0; offset < w;) {
                         size_t steps = min(batch, w - offset);
@@ -728,26 +713,25 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                                 p.A_array[i], p.B_array[i], h, p.n[i], p.k[i], p.LDB[i],
                                                 matrixTiles[i].colStart, d_R, d_threshold,
                                                 d_occIdx, d_occScore, d_nOcc, capacity, steps);
-                                        if (status != cudaSuccess)
-                                                throw runtime_error(string("Fused GEMM failed: ") + cudaGetErrorString(status));
+                                        checkCuda(status, fp16 ? "Fused FP16 GEMM" : "Fused FP32 GEMM");
                                 }
                         } else
 #endif
                         {
-                                Matrix::sgemm_batch_cuda(handle, p);
-                                kernel_wrapper(d_R, h, P.nCols(), d_threshold,
-                                               d_occIdx, d_occScore, d_nOcc);
+                                checkBlas(Matrix::sgemm_batch_cuda(handle, p), "cublasSgemm");
+                                checkCuda(kernel_wrapper(d_R, h, P.nCols(), d_threshold,
+                                                        d_occIdx, d_occScore, d_nOcc), "filterScore kernel");
                         }
                         int prevOcc = nOcc;
-                        if (cublasGetVector(1, sizeof(int), d_nOcc, 1, &nOcc, 1) != CUBLAS_STATUS_SUCCESS)
-                                throw runtime_error("Cannot retrieve CUDA occurrence count");
+                        // The blocking read also checks completion of the preceding kernels.
+                        checkCuda(cudaMemcpy(&nOcc, d_nOcc, sizeof(int), cudaMemcpyDeviceToHost),
+                                  "cudaMemcpy occurrence count");
                         if (fused && nOcc > capacity && steps > 2) {
                                 // Dense matches: retry this batch in pairs, which
                                 // always fit even if every window is a candidate.
                                 batch = 2;
                                 nOcc = 0;
-                                if (cudaMemset(d_nOcc, 0, sizeof(int)) != cudaSuccess)
-                                        throw runtime_error("Cannot reset CUDA occurrence count");
+                                checkCuda(cudaMemset(d_nOcc, 0, sizeof(int)), "cudaMemset occurrence count");
                                 continue;
                         }
                         if (nOcc < prevOcc || nOcc > capacity)
@@ -757,15 +741,18 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         if (!fused && nOcc <= matrixSize && offset < w)
                                 continue;
 
-                        // get the results
-                        if ((!fp16 && cublasGetVector(nOcc, sizeof(float), d_occScore, 1, occScore, 1) != CUBLAS_STATUS_SUCCESS) ||
-                            cublasGetVector(nOcc, sizeof(int), d_occIdx, 1, occIdx, 1) != CUBLAS_STATUS_SUCCESS)
-                                throw runtime_error("Cannot retrieve CUDA occurrences");
-                        extractOccurrences2(h, offset_v, occIdx, occScore, speciesID, sm, occurrences, flush);
+                        if (nOcc > 0) {
+                                if (!fp16)
+                                        checkCuda(cudaMemcpy(occScore.get(), d_occScore, nOcc * sizeof(float),
+                                                             cudaMemcpyDeviceToHost), "cudaMemcpy scores");
+                                checkCuda(cudaMemcpy(occIdx.get(), d_occIdx, nOcc * sizeof(int),
+                                                     cudaMemcpyDeviceToHost), "cudaMemcpy indices");
+                                extractOccurrences2(h, offset_v, occIdx.get(), occScore.get(),
+                                                    speciesID, sm, occurrences, flush);
+                        }
                         offset_v.clear();
                         nOcc = 0;
-                        if (cudaMemset(d_nOcc, 0, sizeof(int)) != cudaSuccess)
-                                throw runtime_error("Cannot reset CUDA occurrence count");
+                        checkCuda(cudaMemset(d_nOcc, 0, sizeof(int)), "cudaMemset occurrence count");
                 }
 
                 progInd.printMessage(seqBatch.getProgressPerc());
@@ -776,18 +763,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                 if (task.valid())
                         task.get();
 
-        delete [] occIdx;
-        delete [] occScore;
-
-        cudaFree(d_P);
-        cudaFree(d_S);
-        cudaFree(d_R);
-        cudaFree(d_threshold);
-        cudaFree(d_occScore);
-        cudaFree(d_occIdx);
-        cudaFree(d_nOcc);
-
-        cublasDestroy(handle);
+        resources.close();
 }
 
 void PWMScan::scanPWMCUBLAS(size_t speciesID,
@@ -808,9 +784,15 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
 
         // wait for worker threads to finish
         for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
-        for (auto error : errors)
-                if (error)
-                        rethrow_exception(error);
+        for (size_t i = 0; i < errors.size(); ++i) {
+                if (!errors[i])
+                        continue;
+                try {
+                        rethrow_exception(errors[i]);
+                } catch (const exception& e) {
+                        throw runtime_error("GPU " + to_string(i) + ": " + e.what());
+                }
+        }
 
         progInd.finalize();
 }

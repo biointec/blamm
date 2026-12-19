@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from gff3 import read_matches
 
@@ -102,6 +103,13 @@ class CudaBackendsTest(unittest.TestCase):
                 seen[strand][int(start)] += 1
         for counts in seen.values():
             self.assertEqual(counts.count(1), len(sequence))
+
+    @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
+    def test_failed_gemm_aborts_scan(self):
+        with patch.dict(os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"]):
+            result = self.scan("cublas", "-rt", "0", success=False)
+        self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
+        self.assertNotIn("Wrote ", result.stdout)
 
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
