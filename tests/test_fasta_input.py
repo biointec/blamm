@@ -360,6 +360,12 @@ class FastaInputTest(unittest.TestCase):
         for value in ("-1", "", "2x", "2.0", "1e90"):
             (self.root / "settings.cnf").write_text(f"FLUSHOUTPUT {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
+    def test_histogram_rejects_impossible_bin_counts(self):
+        path = self.root / "hist_genome_one.dat"
+        for value in ("-1", "0", "1", "16777216", "18446744073709551615"):
+            path.write_text(f"{value} 0 1\n0.5 10\n")
+            result = self.blamm("scan", "-pt", "0.3", "motifs.jaspar", "genome.fa", success=False)
+            self.assertIn("Invalid histogram header", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@
 #include <cctype>
 
 #include "motif.h"
+#include "parse_number.h"
 #include "species.h"
 
 using namespace std;
@@ -155,12 +156,19 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
                 throw runtime_error("Cannot read histogram: " + filename);
         }
 
-        if (!(ifs >> numBins >> minScore >> maxScore) || !numBins || maxScore < minScore)
+        // Each bin requires at least a center, a count and two separators.
+        ifs.seekg(0, ios::end);
+        const streamoff bytes = ifs.tellg();
+        ifs.seekg(0);
+        if (!readSize(ifs, numBins) || numBins < 2 || numBins > maxBins ||
+            bytes / 4 < static_cast<streamoff>(numBins) ||
+            !(ifs >> minScore >> maxScore) || !isfinite(minScore) || !isfinite(maxScore) ||
+            !isfinite(maxScore - minScore) || maxScore < minScore)
                 throw runtime_error("Invalid histogram header: " + filename);
         width = (maxScore - minScore) / (float)numBins;
-        if (counts != NULL)
-                delete [] counts;
-        counts = new std::atomic<size_t>[numBins];
+        auto* storage = new std::atomic<size_t>[numBins];
+        delete [] counts;
+        counts = storage;
 
         for (size_t i = 0; i < numBins; i++) {
                 float bin; size_t val;
