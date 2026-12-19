@@ -34,13 +34,16 @@
 // See CUTLASS-LICENSE.txt in this directory for the license and disclaimer.
 #pragma once
 
+#include <type_traits>
 #include "cutlass/cutlass.h"
 #include "cutlass/gemm/gemm.h"
 
-// Only ordinary GEMM is supported: no batching or split-K reduction. Filtering
+// Batch offsets are independent. Split-K reduction is unsupported: filtering
 // must see the final accumulator before deciding whether to emit a match.
-template<class Mma, class Epilogue>
+template<class Mma, class Epilogue, class Input>
 struct FusedGemm {
+    using Element = Input;
+    using Shape = typename Mma::Shape;
     using Visitor = typename Epilogue::Visitor;
     static int const kThreadCount = 32 * Mma::WarpCount::kCount;
 
@@ -49,12 +52,12 @@ struct FusedGemm {
         typename Mma::IteratorA::Params layoutA;
         typename Mma::IteratorB::Params layoutB;
         typename Visitor::OutputTileIterator::Params layoutOutput;
-        const float *pattern, *sequence;
+        const Input *pattern, *sequence;
         float* workspace;
         typename Visitor::Params visitor;
 
-        Params(int motifs, int height, int k, int stride, const float* p,
-               const float* s, float* work, typename Visitor::Arguments output)
+        Params(int motifs, int height, int k, int stride, const Input* p,
+               const Input* s, float* work, typename Visitor::Arguments output)
           : problem(motifs, height, k),
             layoutA(cutlass::layout::RowMajor(stride)),
             layoutB(cutlass::layout::RowMajor(height)),
@@ -77,9 +80,13 @@ struct FusedGemm {
         int thread = threadIdx.x;
         int warp = __shfl_sync(0xffffffff, thread / 32, 0);
         int lane = thread % 32;
-        typename Mma::IteratorA a(p.layoutA, const_cast<float*>(p.pattern),
+        typename Mma::IteratorA a(p.layoutA, const_cast<Input*>(p.pattern),
                                   {p.problem.m(), p.problem.k()}, thread, {motif, 0});
-        typename Mma::IteratorB b(p.layoutB, const_cast<float*>(p.sequence),
+        // Each z slice starts one DNA base (four one-hot rows) later.
+        const Input* sequence = p.sequence;
+        if constexpr (!std::is_same_v<Input, float>)
+            sequence += size_t(blockIdx.z) * 4 * p.problem.n();
+        typename Mma::IteratorB b(p.layoutB, const_cast<Input*>(sequence),
                                   {p.problem.k(), p.problem.n()}, thread, {0, position});
         Mma mma(shared.mainLoop, thread, warp, lane);
         typename Mma::FragmentC accum;

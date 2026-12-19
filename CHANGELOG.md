@@ -18,7 +18,8 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 - Optional per-hit p-values in GFF3 output with `blamm scan --pvalues`.
 - BED6 output with zero-based, half-open coordinates and scores scaled to 0–1000. Use `-o matches.bed` or `--format bed`.
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
-- Automatic selection of the fused backend on supported GPUs, with cuBLAS fallback. Set `BLAMM_CUDA_BACKEND` to `auto`, `fused`, or `cublas` to control selection.
+- Automatic selection of the fused FP32 backend on supported GPUs, with cuBLAS fallback.
+- Opt-in fused FP16 Tensor Core filtering with FP32 accumulation and rescoring. Set `BLAMM_CUDA_BACKEND=fp16` on a GPU with compute capability 7.5 or later.
 - CUDA builds targeting multiple GPU generations, with PTX for forward compatibility.
 - CTest integration for the existing tests and new CUDA backend checks.
 

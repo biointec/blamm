@@ -1,6 +1,6 @@
 # BLAMM — BLAS Accelerated Motif Matching
 
-BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS and an optional fused FP32 kernel.
+BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32 and FP16 kernels.
 
 See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
 
@@ -40,7 +40,7 @@ Common build options:
 
 Use a separate build directory when changing compilers or CUDA toolkits.
 
-### Fused FP32 GPU backend
+### Fused GPU backends
 
 Fusion combines matrix multiplication and filtering in one GPU kernel. It requires CUDA 11.4 or newer, C++17 support in the host and CUDA compilers, and CUTLASS 3.9.2:
 
@@ -53,7 +53,9 @@ cmake --build build-gpu --parallel
 
 `BLAMM_FUSED_CUDA` defaults to `AUTO`: fusion is enabled when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
 
-GPU scans select fusion on supported devices and otherwise use cuBLAS. The `BLAMM_CUDA_BACKEND` environment variable can override that choice with `cublas` or `fused`.
+By default, GPU scans use fused FP32 on supported devices and fall back to cuBLAS. Set `BLAMM_CUDA_BACKEND` to `fused`, `cublas` or `fp16` to request a specific backend. An explicit request fails if any selected GPU cannot run that backend.
+
+The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. It rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. The CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
 
 CUDA builds include code for several GPU generations and PTX for forward compatibility. You can choose targets explicitly with CMake's standard option, for example `-DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90"`. Older GPUs such as the GTX 1080 Ti need a compatible toolkit such as CUDA 12; CUDA 13 requires Turing or newer GPUs.
 
@@ -153,10 +155,12 @@ Useful scan options are `-rc` for both strands, `-t` for the worker count, `-o` 
 CUDA_VISIBLE_DEVICES=0 blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
 ```
 
-Without a device restriction, BLAMM uses all visible GPUs. To select cuBLAS explicitly:
+Without a device restriction, BLAMM uses all visible GPUs. To select a backend explicitly, use one of the following commands.
 
 ```bash
 BLAMM_CUDA_BACKEND=cublas blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
+BLAMM_CUDA_BACKEND=fused  blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
+BLAMM_CUDA_BACKEND=fp16   blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
 ```
 
 Each module accepts `--help` for the full option list.
@@ -218,7 +222,7 @@ Wall time covers one `scan` per backend, including FASTA input, background estim
 <details>
 <summary>Reproduce the benchmark</summary>
 
-We built BLAMM (commit `c92970c`, Release) with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. Follow the [fused GPU build instructions](#fused-fp32-gpu-backend), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
+We built BLAMM (commit `c92970c`, Release) with oneMKL 2025.3, CUDA 13.0 and CUTLASS 3.9.2. Follow the [fused GPU build instructions](#fused-gpu-backends), adding `-DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON -DCMAKE_CUDA_ARCHITECTURES=89` to the CMake command.
 
 Run from the repository root in Bash with at least 80 GB of free space. The thread limits below apply to individual BLAS calls. BLAMM uses its own worker threads. The commands create a fresh directory without a settings file, dictionary or histograms. Each scan replaces `occurrences.gff3`.
 
@@ -253,7 +257,7 @@ PSEUDOCOUNT                   0.25
 FLUSHOUTPUT                   100000
 ```
 
-`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. Both CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently. Replace the former shared height setting with these two keys when migrating an existing configuration.
+`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. All CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently. Replace the former shared height setting with these two keys when migrating an existing configuration.
 
 Smaller CPU matrices can improve cache reuse. Taller GPU matrices process more sequence per kernel launch and require more device memory. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling.
 

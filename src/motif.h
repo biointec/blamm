@@ -329,6 +329,7 @@ public:
          * @param pattern Pattern to compare against
          */
         float getScore(const std::string& pattern) const;
+        float scoreWindow(const char* window) const; // at least size() bases
 
         // Verify borderline FP32 matches in a common order on the host.
         void prepareScoreCheck(const BackgroundProbabilities& background, double pseudocount);
