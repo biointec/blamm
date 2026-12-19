@@ -1,0 +1,60 @@
+name: CPU tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.compiler }} / ${{ matrix.build_type }} / C++${{ matrix.standard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: GCC
+            cc: gcc
+            cxx: g++
+            standard: 11
+            build_type: Release
+          - compiler: Clang
+            cc: clang
+            cxx: clang++
+            standard: 17
+            build_type: Debug
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang cmake libopenblas-dev python3 zlib1g-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_CXX_STANDARD=${{ matrix.standard }} \
+            -DCMAKE_CXX_STANDARD_REQUIRED=ON \
+            -DBLA_VENDOR=OpenBLAS \
+            -DBLAMM_CUDA=OFF \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_REQUIRE_FIND_PACKAGE_Python3=ON
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --parallel 2 --output-on-failure --no-tests=error

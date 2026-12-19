@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use BLAMM in your research, please cite the original paper below."
+type: software
+title: "BLAMM — BLAS Accelerated Motif Matching"
+authors:
+  - family-names: Fostier
+    given-names: Jan
+    orcid: "https://orcid.org/0000-0002-9994-8269"
+repository-code: "https://github.com/biointec/blamm"
+license: GPL-3.0-or-later
+preferred-citation:
+  type: article
+  title: "BLAMM: BLAS-based algorithm for finding position weight matrix occurrences in DNA sequences on CPUs and GPUs"
+  authors:
+    - family-names: Fostier
+      given-names: Jan
+      orcid: "https://orcid.org/0000-0002-9994-8269"
+  journal: BMC Bioinformatics
+  volume: 21
+  issue: "Suppl 2"
+  start: 81
+  year: 2020
+  month: 3
+  date-published: 2020-03-11
+  doi: "10.1186/s12859-020-3348-6"
