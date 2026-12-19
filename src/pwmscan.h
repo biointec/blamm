@@ -179,13 +179,16 @@ private:
 
         /**
          * Given a result matrix, extract the PWM occurrences
-         * @param R Result matrix R
-         * @param offset Offset used to generate R = sub(S) * P
+         * @param R Scores for a contiguous group of motif columns
+         * @param tile Columns of P represented in R
+         * @param thresholds Filter thresholds in matrix column order
+         * @param offset Offset of the sequence window
          * @param speciesID Species identifier
          * @param sm Sequence matrix
          * @param results Worker-local occurrences or counts
          */
-        void extractOccurrences(const Matrix& R, size_t offset,
+        void extractOccurrences(const Matrix& R, const MatrixTile& tile,
+                                const std::vector<float>& thresholds, size_t offset,
                                 size_t speciesID, SeqMatrix& sm,
                                 ScanResults& results);
 

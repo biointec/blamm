@@ -20,6 +20,9 @@
 
 #include <iostream>
 #include <cstdio>
+#if defined(__SSE__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 #ifdef HAVE_FLOAT_TO_CHARS
 #include <charconv>
 #endif
@@ -425,35 +428,48 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
         return nextafterf(cutoff - motif.getScoreError(), -numeric_limits<float>::infinity());
 }
 
-void PWMScan::extractOccurrences(const Matrix& R, size_t offset,
-                                 size_t speciesID, SeqMatrix& sm,
-                                 ScanResults& results)
+void PWMScan::extractOccurrences(const Matrix& R, const MatrixTile& tile,
+                                 const vector<float>& thresholds, size_t offset,
+                                 size_t speciesID, SeqMatrix& sm, ScanResults& results)
 {
-        for (size_t j = 0; j < R.nCols(); j++) {
+        const size_t rows = sm.getNumOccRow();
+        for (size_t j = tile.colStart; j < tile.colEnd; ++j) {
+                const float* scores = R.getData() + (j - tile.colStart) * R.nRows();
+                const float threshold = thresholds[j];
+                for (size_t i = 0; i < rows;) {
+                        // Most groups have no candidates. Use the same inclusive
+                        // comparison for SIMD rejection and the scalar tail.
+#if defined(__SSE__) || defined(_M_X64)
+                        if (rows - i >= 16) {
+                                const __m128 cutoff = _mm_set1_ps(threshold);
+                                __m128 mask = _mm_setzero_ps();
+                                for (size_t k = 0; k < 16; k += 4) {
+                                        const __m128 values = _mm_loadu_ps(scores + i + k);
+                                        mask = _mm_or_ps(mask, _mm_cmpge_ps(values, cutoff));
+                                }
+                                if (!_mm_movemask_ps(mask)) {
+                                        i += 16;
+                                        continue;
+                                }
+                        }
+#endif
+                        const size_t end = min(i + 16, rows);
+                        for (; i < end; ++i) {
+                                float score = scores[i];
+                                if (!(score >= threshold))
+                                        continue;
 
-                // get the motif information
-                size_t motifIdx = motifContainer.getMotifIDAtCol(j);
-                const Motif& m = motifContainer[motifIdx];
-                const float threshold = getMatrixThreshold(m);
+                                const size_t motifIdx = motifContainer.getMotifIDAtCol(j);
+                                const Motif& m = motifContainer[motifIdx];
+                                if (m.size() > sm.getRemainingSeqLen(i, offset))
+                                        continue;
 
-                for (size_t i = 0; i < sm.getNumOccRow(); i++) {
+                                if (maxScoreOnly)
+                                        score = m.getThreshold();
 
-                        float thisScore = R(i,j);
-                        if (!(thisScore >= threshold))
-                                continue;
-
-                        // at this point an occurrence is found
-                        SeqPos seqPos = sm.getSeqPos(i, offset);
-                        size_t remSeqLen = sm.getRemainingSeqLen(i, offset);
-
-                        if (m.size() > remSeqLen)
-                                continue;
-
-                        if (maxScoreOnly)
-                                thisScore = m.getThreshold();
-
-                        appendOccurrence(results, motifIdx, speciesID, seqPos, thisScore,
-                                         sm.getWindow(i, offset));
+                                appendOccurrence(results, motifIdx, speciesID, sm.getSeqPos(i, offset),
+                                                 score, sm.getWindow(i, offset));
+                        }
                 }
         }
 }
@@ -578,39 +594,43 @@ void PWMScan::scanThreadBLAS(size_t speciesID,
         // sequence matrix
         SeqMatrix sm(h, w, overlap);
 
-        // result matrix
-        Matrix R(h, P.nCols());
-
-        // sgemm batch parameters
-        const auto matrixTiles = motifContainer.getMatrixTiles();
-        SgemmBatchParams p(matrixTiles.size());
-
-        for (size_t i = 0; i < matrixTiles.size(); i++) {
-                p.m[i] = h;
-                p.k[i] = matrixTiles[i].rowEnd;
-                p.n[i] = matrixTiles[i].colEnd-matrixTiles[i].colStart;
-                p.LDA[i] = h;
-                p.LDB[i] = P.nRows();
-                p.LDC[i] = h;
-                p.alpha[i] = 1.0f;
-                p.beta[i] = 0.0f;
-                p.B_array[i] = P.getData() + matrixTiles[i].colStart*p.LDB[i];
-                p.C_array[i] = R.getData() + matrixTiles[i].colStart*p.LDC[i];
+        // Process all offsets of one motif tile before moving to the next.
+        // Reuse its score storage and keep the original GEMM dimensions so
+        // the BLAS library need not change its floating-point reduction order.
+        const auto& tiles = motifContainer.getMatrixTiles();
+        size_t maxCols = 0;
+        for (const auto& t : tiles)
+                maxCols = max(maxCols, t.colEnd - t.colStart);
+        Matrix R(h, maxCols);
+        vector<float> thresholds(P.nCols());
+        for (size_t j = 0; j < P.nCols(); ++j) {
+                const size_t motifID = motifContainer.getMotifIDAtCol(j);
+                thresholds[j] = getMatrixThreshold(motifContainer[motifID]);
         }
+
+        SgemmBatchParams p(1);
+        p.m[0] = p.LDA[0] = p.LDC[0] = h;
+        p.LDB[0] = P.nRows();
+        p.alpha[0] = 1.0f;
+        p.beta[0] = 0.0f;
+        p.C_array[0] = R.getData();
 
         ScanResults results(groupCounts.size());
         auto& occurrences = results.hits;
         while (sm.getNextSeqMatrix(seqBatch)) {
-                for (size_t offset = 0; offset < w; offset++) {
-                        for (size_t i = 0; i < matrixTiles.size(); i++)
-                                p.A_array[i] = sm.getData() + 4*offset*p.LDA[i];
-
-                        Matrix::sgemm_batch(p);
-                        extractOccurrences(R, offset, speciesID, sm, results);
-
-                        if (occurrences.size() > settings.flushOutput) {
-                                writeOccToDisk(occurrences);
-                                occurrences.clear();
+                for (const auto& tile : tiles) {
+                        p.k[0] = tile.rowEnd;
+                        p.n[0] = tile.colEnd - tile.colStart;
+                        p.B_array[0] = P.getData() + tile.colStart * P.nRows();
+                        for (size_t offset = 0; offset < w; ++offset) {
+                                p.A_array[0] = sm.getData() + 4 * offset * h;
+                                Matrix::sgemm_batch(p);
+                                extractOccurrences(R, tile, thresholds, offset,
+                                                   speciesID, sm, results);
+                                if (occurrences.size() > settings.flushOutput) {
+                                        writeOccToDisk(occurrences);
+                                        occurrences.clear();
+                                }
                         }
                 }
 
