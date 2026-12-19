@@ -1,7 +1,7 @@
 #pragma once
 #include "cutlass/cutlass.h"
 
-template <typename Iterator>
+template <typename Iterator, bool CandidatesOnly>
 class MatchVisitor {
 public:
     using OutputTileIterator = Iterator;
@@ -17,7 +17,7 @@ public:
         float* scores;
         int* indices;
         int* count;
-        int height, motifOffset, capacity;
+        int height, motifOffset, capacity, batchStride;
     };
     struct Params : Arguments {
         CUTLASS_HOST_DEVICE Params() {}
@@ -57,13 +57,16 @@ public:
         CUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < kElementsPerAccess; ++i) {
             int position = coordinate.column() + i;
-            if (position < extent_.column() && accum[i] >= threshold) {
+            if (position < params_.height && accum[i] >= threshold) {
                 int slot = atomicAdd(params_.count, 1);
-                // The caller reserves space for two complete score matrices.
-                // A failed bound is detected by the host after count readback.
+                // Overfull batches are discarded and retried by the host.
                 if (slot < params_.capacity) {
-                    params_.scores[slot] = accum[i];
-                    params_.indices[slot] = motif * params_.height + position;
+                    int index = motif * params_.height + position;
+                    if constexpr (CandidatesOnly)
+                        index += blockIdx.z * params_.batchStride;
+                    else
+                        params_.scores[slot] = accum[i];
+                    params_.indices[slot] = index;
                 }
             }
         }

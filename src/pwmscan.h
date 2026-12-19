@@ -136,6 +136,7 @@ private:
 
         int numDevices;                 // number of CUDA devices
         std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
+        bool fp16 = false;              // opt-in Tensor Core candidate filter
         int numThreadsPerDevice;        // number of threads per device
 
         /**

@@ -307,6 +307,11 @@ float Motif::getScore(const std::string& pattern) const
         if (pattern.size() < size())
                 return getMinScore();
 
+        return scoreWindow(pattern.data());
+}
+
+float Motif::scoreWindow(const char* pattern) const
+{
         float score = 0.0f;
         for (size_t i = 0; i < size(); i++) {
                 size_t j = char2idx(pattern[i]);

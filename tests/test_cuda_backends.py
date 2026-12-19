@@ -49,6 +49,9 @@ class CudaBackendsTest(unittest.TestCase):
             env={**os.environ, "BLAMM_CUDA_BACKEND": backend},
             timeout=90,
         )
+        if (backend == "fp16" and success and "Fused FP16 CUDA backend unavailable" in result.stderr
+                and "operation not supported" in result.stderr):
+            self.skipTest("requires a Tensor Core kernel compiled for SM75 or later")
         self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
         return result
 
@@ -96,6 +99,8 @@ class CudaBackendsTest(unittest.TestCase):
             self.assertEqual(expected, self.matches())
         else:
             self.assertIn("Fused FP32 CUDA backend unavailable", result.stderr)
+            result = self.scan("fp16", "-rt", "1", success=False)
+            self.assertIn("Fused FP16 CUDA backend unavailable", result.stderr)
         result = self.scan("invalid", "-rt", "1", success=False)
         self.assertIn("BLAMM_CUDA_BACKEND must be", result.stderr)
 
@@ -117,6 +122,49 @@ class CudaBackendsTest(unittest.TestCase):
                 self.assertEqual(expected.keys(), actual.keys())
                 for key in expected:
                     self.assertAlmostEqual(expected[key], actual[key], delta=0.0002)
+
+    @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_fp16_reproduces_fused_fp32(self):
+        # Odd heights require padding. All-hit scans exceed the two-matrix
+        # candidate buffer and must retry without duplicating or losing hits.
+        cases = [
+            (7, 7, 16, ("-rt", "0")),
+            (17, 7, 10**9, ("-rt", "1")),
+            (129, 9, 16, ("-at", "0")),
+            (1, 257, 16, ("-rt", "0.83")),
+            (16, 1, 16, ("-pt", "0")),
+            (8, 11, 16, ("-pt", "1")),
+            (23, 19, 16, ("--pvalues", "-pt", "0.0001")),
+        ]
+        for height, width, tile, flags in cases:
+            with self.subTest(height=height, width=width, flags=flags):
+                (self.root / "settings.cfg").write_text(
+                    f"MATRIX_S_W {width}\nMATRIX_S_H_GPU {height}\nMATRIX_P_TILE_MIN_ZERO_AREA {tile}\n"
+                )
+                self.scan("fused", *flags)
+                output = self.root / "occurrences.gff3"
+                expected = sorted(output.read_bytes().splitlines())
+                cutoffs = (self.root / "PWMthresholds.txt").read_bytes()
+                result = self.scan("fp16", *flags)
+                self.assertIn("fused FP16", result.stdout)
+                self.assertEqual(cutoffs, (self.root / "PWMthresholds.txt").read_bytes())
+                self.assertEqual(expected, sorted(output.read_bytes().splitlines()))
+
+    @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_fp16_rounding_across_cutoff(self):
+        # Uniform background. log2(5/3) rounds down in binary16. The
+        # adjacent count matrix has a score just below the same cutoff.
+        (self.root / "uniform.fa").write_text(">s\nAAAACCCCGGGGTTTT\n")
+        (self.root / "near.jaspar").write_text(
+            ">above\nA [ 1 ]\nC [ 1 ]\nG [ 0 ]\nT [ 0 ]\n"
+            ">below\nA [ 12499 ]\nC [ 12500 ]\nG [ 2500 ]\nT [ 2500 ]\n"
+        )
+        for backend in ("fused", "fp16"):
+            self.run_blamm(backend, "scan", "-c", "-at", "0.73695", "near.jaspar", "uniform.fa")
+            hits = self.matches()
+            self.assertIn(("s", "above", 0, 1, "+"), hits)
+            self.assertNotIn(("s", "below", 0, 1, "+"), hits)
+            self.assertAlmostEqual(hits["s", "above", 0, 1, "+"], 0.73696559, places=6)
 
 
 if __name__ == "__main__":
