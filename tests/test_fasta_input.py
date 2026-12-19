@@ -18,7 +18,7 @@ class FastaInputTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = pathlib.Path(temp.name)
-        (self.root / "settings.cnf").write_text("MATRIX_S_W 7\nMATRIX_S_H 3\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_CPU 3\n")
         (self.root / "motifs.jaspar").write_text(
             ">one\nA [ 4 1 ]\nC [ 3 2 ]\nG [ 2 3 ]\nT [ 1 4 ]\n"
             ">two\nA [ 100 0 0 ]\nC [ 0 100 0 ]\nG [ 0 0 100 ]\nT [ 0 0 0 ]\n"
@@ -109,7 +109,7 @@ class FastaInputTest(unittest.TestCase):
     def test_long_lines_and_cross_buffer_matches(self):
         data = b">chr1 " + b"A" * 70000 + b"\n" + b"T" * 65534 + b"ACG"
         (self.root / "long.fa.gz").write_bytes(gzip.compress(data))
-        (self.root / "settings.cnf").write_text("MATRIX_S_W 100\nMATRIX_S_H 10\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 100\nMATRIX_S_H_CPU 10\n")
         rows, _ = self.scan("long.fa.gz", "-rt", "1")
         self.assertTrue(any("\t65535\t65537\t" in row and "Name=two;" in row for row in rows))
 
@@ -189,7 +189,7 @@ class FastaInputTest(unittest.TestCase):
         self.blamm("dict", "seq.mf")
         self.blamm("hist", "motifs.jaspar", "seq.mf")
         for output in ("genome.fa", "alias", "hardlink", "motifs.jaspar", "seq.mf",
-                       "seq.mf.dict", "hist_genome_one.dat", "./PWMthresholds.txt"):
+                       "settings.cfg", "seq.mf.dict", "hist_genome_one.dat", "./PWMthresholds.txt"):
             source = "genome.fa" if output == "genome.fa" else "seq.mf"
             thresholds.write_text("prior thresholds")
             before = (self.root / output).read_bytes()
@@ -239,7 +239,7 @@ class FastaInputTest(unittest.TestCase):
         path.write_text(path.read_text().replace("4 1", "3 2"))
         check_stale()
         self.blamm("hist", "motifs.jaspar", "genome.fa")
-        with (self.root / "settings.cnf").open("a") as settings:
+        with (self.root / "settings.cfg").open("a") as settings:
             settings.write("PSEUDOCOUNT 1\n")
         check_stale()
         self.blamm("hist", "motifs.jaspar", "genome.fa")
@@ -350,26 +350,41 @@ class FastaInputTest(unittest.TestCase):
             self.blamm(command, "-H", "", "motifs.jaspar", "genome.fa", success=False)
 
     def test_matrix_dimensions(self):
-        for key in ("MATRIX_S_W", "MATRIX_S_H"):
-            for value in ("0", "-1", "3x", "1 2", "", "2147483647", "92233720368547758080"):
-                (self.root / "settings.cnf").write_text(f"{key} {value}\n")
+        for key in ("MATRIX_S_W", "MATRIX_S_H_CPU", "MATRIX_S_H_GPU"):
+            values = ["0", "-1", "3x", "1 2", "", "92233720368547758080"]
+            if key == "MATRIX_S_W":
+                values.append("2147483647")
+            for value in values:
+                (self.root / "settings.cfg").write_text(f"{key} {value}\n")
                 for command in [("scan",), ("hist", "-e")]:
                     self.blamm(*command, "-t", "1", "motifs.jaspar", "genome.fa", success=False)
         self.assertFalse((self.root / "PWMthresholds.txt").exists())
 
+    def test_settings_file_precedence(self):
+        settings = self.root / "settings.cfg"
+        settings.rename(self.root / "settings.cnf")
+        flags = ("scan", "-t", "1", "motifs.jaspar", "genome.fa")
+        self.assertIn("MATRIX_S_H_CPU = 3;", self.blamm(*flags).stdout)
+        settings.write_text("MATRIX_S_H_GPU 32\n")
+        result = self.blamm(*flags)
+        self.assertIn("MATRIX_S_H_CPU = 128;", result.stdout)
+        self.assertIn("MATRIX_S_H_GPU = 32;", result.stdout)
+        settings.write_text("MATRIX_S_H_GPU 0\n")
+        self.assertIn("settings.cfg", self.blamm(*flags, success=False).stderr)
+
     def test_invalid_tile_area(self):
         for value in ("0", "-1", "", "2x"):
-            (self.root / "settings.cnf").write_text(f"MATRIX_P_TILE_MIN_ZERO_AREA {value}\n")
+            (self.root / "settings.cfg").write_text(f"MATRIX_P_TILE_MIN_ZERO_AREA {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
 
     def test_invalid_pseudocount(self):
         for value in ("-1", "", "2x", "nan", "inf", "1e90"):
-            (self.root / "settings.cnf").write_text(f"PSEUDOCOUNT {value}\n")
+            (self.root / "settings.cfg").write_text(f"PSEUDOCOUNT {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
 
     def test_invalid_flushoutput(self):
         for value in ("-1", "", "2x", "2.0", "1e90"):
-            (self.root / "settings.cnf").write_text(f"FLUSHOUTPUT {value}\n")
+            (self.root / "settings.cfg").write_text(f"FLUSHOUTPUT {value}\n")
             self.blamm("scan", "-t", "1", "motifs.jaspar", "genome.fa", success=False)
 
     def test_histogram_rejects_impossible_bin_counts(self):

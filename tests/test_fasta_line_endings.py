@@ -17,8 +17,8 @@ class FastaLineEndingsTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = pathlib.Path(self.temp.name)
-        (self.directory / "settings.cnf").write_text(
-            "MATRIX_S_W 3\nMATRIX_S_H 2\n"
+        (self.directory / "settings.cfg").write_text(
+            "MATRIX_S_W 3\nMATRIX_S_H_CPU 2\n"
         )
         (self.directory / "motifs.jaspar").write_text(
             ">motif\nA [ 0 0 ]\nC [ 100 0 ]\nG [ 0 100 ]\nT [ 0 0 ]\n"

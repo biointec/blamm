@@ -203,17 +203,20 @@ A saved **empirical** histogram uses the original interpolated score cutoff. The
 
 ## Advanced settings
 
-BLAMM reads `settings.cnf` from the working directory when present. Its defaults are:
+BLAMM reads [`settings.cfg`](example/settings.cfg) from the working directory. If this file is absent, it looks for `settings.cnf`. Omitted settings use these defaults.
 
 ```text
 MATRIX_S_W                    250
-MATRIX_S_H                    1000
+MATRIX_S_H_CPU                128
+MATRIX_S_H_GPU                3072
 MATRIX_P_TILE_MIN_ZERO_AREA    4096
 PSEUDOCOUNT                   0.25
 FLUSHOUTPUT                   100000
 ```
 
-`MATRIX_S_W` and `MATRIX_S_H` control the sequence matrix dimensions. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling. These settings affect memory use and performance; the best values depend on the workload and hardware.
+`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. Both CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently. Replace the former shared height setting with these two keys when migrating an existing configuration.
+
+Smaller CPU matrices can improve cache reuse. Taller GPU matrices process more sequence per kernel launch and require more device memory. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling.
 
 `PSEUDOCOUNT` is added to PFM counts before conversion to PWM weights. `FLUSHOUTPUT` controls how many matches the CPU scanner buffers before writing them.
 

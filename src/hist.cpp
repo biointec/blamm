@@ -95,7 +95,7 @@ void Histogram::histThread(const MotifContainer& motifContainer,
 {
         size_t overlap = motifContainer.getMaxMotifLen() - 1;
         size_t w = settings.matrix_S_w;
-        size_t h = settings.matrix_S_h;
+        size_t h = settings.matrix_S_h_cpu;
 
         // pattern matrix
         const Matrix& P = motifContainer.getMatrix();

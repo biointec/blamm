@@ -27,8 +27,8 @@ class ScanOutputTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = pathlib.Path(self.temp.name)
-        (self.directory / "settings.cnf").write_text(
-            "MATRIX_S_W 4\nMATRIX_S_H 2\nFLUSHOUTPUT 1\n"
+        (self.directory / "settings.cfg").write_text(
+            "MATRIX_S_W 4\nMATRIX_S_H_CPU 2\nFLUSHOUTPUT 1\n"
         )
         (self.directory / "motifs.jaspar").write_text(
             ">motif\nA [ 100 0 ]\nC [ 0 100 ]\nG [ 0 0 ]\nT [ 0 0 ]\n"

@@ -6,6 +6,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 ### Breaking changes
 
+- Replaced the shared matrix height with `MATRIX_S_H_CPU` (default 128) and `MATRIX_S_H_GPU` (default 3072). Set both keys to keep a custom height on both backends. BLAMM reads `settings.cfg` first and falls back to `settings.cnf` when absent.
 - Replaced the custom match format with GFF3. Scans now write `occurrences.gff3` by default. Scripts reading the former `occurrences.txt` format should skip the GFF3 header, read the motif identifier from `Name` in column 9, and subtract 1 from the start to recover the previous coordinates. The end stays the same.
 - Building BLAMM now requires CMake 3.22 or newer.
 

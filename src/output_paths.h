@@ -30,6 +30,7 @@ class OutputPaths {
 public:
         OutputPaths(const SpeciesContainer& groups, const std::string& input) {
                 protect(input);
+                protect("settings.cfg");
                 protect("settings.cnf");
                 for (const auto& group : groups)
                         for (const auto& file : group.getSequenceFilenames())
