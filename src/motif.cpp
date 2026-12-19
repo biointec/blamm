@@ -612,25 +612,32 @@ void MotifContainer::loadCBMotifs(const std::string& filename,
         if (!ifs)
                 throw runtime_error("Could not open file: " + filename);
 
-        while (ifs.good()) {
-                string temp;
-                getline(ifs, temp);
-                if (temp.empty())
+        string line;
+        while (getline(ifs, line)) {
+                if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                if (line.find_first_not_of(" \t") == string::npos)
                         continue;
-                if (temp.front() == '>') {      // add a new motif
-                        motifs.push_back(Motif(temp.substr(1)));
+                if (line.front() == '>') {
+                        if (line.find_first_not_of(" \t", 1) == string::npos ||
+                            (!motifs.empty() && !motifs.back().size()))
+                                throw runtime_error("Empty Cluster-Buster motif or identifier in " + filename);
+                        motifs.emplace_back(line.substr(1));
                         continue;
                 }
 
-                if (motifs.empty())
-                        throw runtime_error("Incorrect motif file format: " + filename);
-
-                istringstream iss(temp);
-                size_t A, C, G, T;
-                iss >> A >> C >> G >> T;
-
-                motifs.back().addCharacter({A, C, G, T});
+                istringstream row(line);
+                array<size_t, 4> counts;
+                string extra;
+                for (auto& count : counts)
+                        if (!readSize(row, count))
+                                throw runtime_error("Invalid Cluster-Buster counts in " + filename);
+                if (motifs.empty() || (row >> extra))
+                        throw runtime_error("Invalid Cluster-Buster row in " + filename);
+                motifs.back().addCharacter(counts);
         }
+        if (ifs.bad() || (!motifs.empty() && !motifs.back().size()))
+                throw runtime_error("Incomplete Cluster-Buster motif in " + filename);
 
         sort(motifs.begin(), motifs.end());
 }

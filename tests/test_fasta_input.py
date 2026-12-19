@@ -394,6 +394,15 @@ class FastaInputTest(unittest.TestCase):
             result = self.blamm(command, "motifs.jaspar", "genome.fa", success=False)
             self.assertIn("Duplicate motif identifier one", result.stderr)
         self.assertFalse(list(self.root.glob("hist_*")))
+    def test_cluster_buster_requires_complete_matrices(self):
+        path = self.root / "motifs.cb"
+        for text in (">m\n", ">m\n>n\n1 2 3 4", "> \n1 2 3 4", ">m\n1 2 3",
+                     ">m\n1 2 3 4 5", ">m\njunk", ">m\n-1 0 0 0"):
+            path.write_text(text)
+            self.blamm("scan", "motifs.cb", "genome.fa", success=False)
+        path.write_bytes(b">one\r\n4 3 2 1\r\n")
+        self.blamm("hist", "motifs.cb", "genome.fa")
+        self.assertTrue((self.root / "hist_genome_one.dat").exists())
 
 if __name__ == "__main__":
     unittest.main()
