@@ -231,7 +231,6 @@ Each time covers one invocation, including FASTA input, threshold calculation, s
 | Scanner | hg38 time | hg38 matches | Chromosome 1 time | Chromosome 1 matches |
 | --- | ---: | ---: | ---: | ---: |
 | BLAMM CPU, oneMKL (default height 128) | 1,143.78 s | 1,780,568,938 | 85.27 s | 134,556,472 |
-| BLAMM CPU, oneMKL (height 48) | 1,163.74 s | 1,780,568,938 | 86.64 s | 134,556,472 |
 | BLAMM GPU, cuBLAS | 758.72 s | 1,780,568,938 | 59.85 s | 134,556,472 |
 | BLAMM GPU, fused FP32 | 278.13 s | 1,780,568,938 | 23.40 s | 134,556,472 |
 | BLAMM GPU, fused FP16 | 246.57 s | 1,780,568,938 | 14.60 s | 134,556,472 |
@@ -246,12 +245,11 @@ CPU workflows used 24 threads or processes. The MOODS and LightMotif adapters wr
 
 ### Counting matches without writing individual hits
 
-BLAMM's `--count` writes forward and reverse totals for each motif. All five configurations produced byte-identical count tables on hg38.
+BLAMM's `--count` writes forward and reverse totals for each motif. All four backends produced byte-identical count tables on hg38.
 
 | BLAMM backend | hg38 count-only time | Speedup over default CPU in count-only mode |
 | --- | ---: | ---: |
-| CPU (128) | 1,139.31 s | 1.00× |
-| CPU (48) | 1,139.40 s | 1.00× |
+| CPU (oneMKL) | 1,139.31 s | 1.00× |
 | cuBLAS | 729.79 s | 1.56× |
 | Fused FP32 | 258.66 s | 4.40× |
 | Fused FP16 | 175.43 s | 6.49× |
