@@ -30,6 +30,7 @@
 #include "sequence.h"
 #include "matrix.h"
 #include "species.h"
+#include "output_paths.h"
 
 using namespace std;
 
@@ -223,6 +224,16 @@ Histogram::Histogram(int argc, char ** argv) : maxLength(ScoreHistogram::default
 
         // A sample can also be strand-biased under a symmetric background.
         motifContainer.addReverseComplements();
+
+        OutputPaths paths(speciesContainer, argv[argc-1]);
+        paths.protect(string(argv[argc-1]) + ".dict");
+        paths.protect(motifFilename);
+        for (const auto& species : speciesContainer)
+                for (const auto& motif : motifContainer) {
+                        const string base = histdir + motifContainer.histogramName(species.getName(), motif);
+                        paths.add(base + ".dat");
+                        paths.add(base + ".gnu");
+                }
 
         // compute the matrix tiles (only for empirical)
         if (empirical)

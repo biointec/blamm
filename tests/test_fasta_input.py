@@ -270,6 +270,25 @@ class FastaInputTest(unittest.TestCase):
             rows, _ = self.scan("genome.fa", "--require-precomputed", "-pt", "0.5")
             self.assertTrue(any("Name=one__12;" in row for row in rows))
 
+    def test_preprocessing_protects_inputs_and_other_outputs(self):
+        for dest, source, args in [
+            ("seq.mf.dict", "genome.fa", ["dict", "seq.mf"]),
+            ("hist_genome_one.dat", "motifs.jaspar", ["hist", "motifs.jaspar", "seq.mf"]),
+            ("hist-rc_genome_two.gnu", "genome.fa", ["hist", "motifs.jaspar", "seq.mf"]),
+        ]:
+            path = self.root / dest
+            original = (self.root / source).read_bytes()
+            for link in (os.symlink, os.link):
+                link(self.root / source, path)
+                self.blamm(*args, success=False)
+                self.assertEqual((self.root / source).read_bytes(), original)
+                path.unlink()
+        data = self.root / "hist_genome_one.dat"
+        self.assertFalse(data.exists())
+        data.write_text("untouched")
+        os.link(data, self.root / "hist-rc_genome_two.gnu")
+        self.blamm("hist", "motifs.jaspar", "seq.mf", success=False)
+        self.assertEqual(data.read_text(), "untouched")
 
 if __name__ == "__main__":
     unittest.main()
