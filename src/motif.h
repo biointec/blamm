@@ -176,7 +176,7 @@ private:
 public:
         void computeTheoreticalSpectrum(size_t numBins,
                                         const std::array<float, 4>& background,
-                                        std::map<float, float>& spectrum) const;
+                                        std::map<long long, double>& spectrum) const;
 
         /**
          * Default constructor

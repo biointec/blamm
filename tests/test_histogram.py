@@ -98,6 +98,19 @@ class HistogramTest(unittest.TestCase):
                             else:
                                 self.assertGreater(threshold, 0.0)
 
+    def test_complementary_background_preserves_theoretical_bins(self):
+        (self.directory / "motifs.jaspar").write_text(
+            ">m\nA [ 86 15 71 10 ]\nC [ 67 37 36 49 ]\nG [ 59 78 31 52 ]\nT [ 9 14 16 91 ]\n")
+        for sequence in ("ACGT", "AACGTT"):
+            self.sequences_for_histogram(sequence)
+            plus, minus = [(self.directory / f"{prefix}_group_m.dat").read_text().split("#")[0]
+                           for prefix in ("hist", "hist-rc")]
+            self.assertEqual(plus, minus)
+
+    def sequences_for_histogram(self, sequence):
+        (self.directory / "sequences.fa").write_text(">seq\n" + sequence + "\n")
+        self.run_blamm("hist", "motifs.jaspar", "sequences.mf")
+
 
 if __name__ == "__main__":
     unittest.main()

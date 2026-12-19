@@ -106,7 +106,7 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
         for (size_t i = 0; i < numBins; i++)
                 ofs << (0.5 + i) * width + minScore << "\t" << counts[i] << "\n";
         // A trailing comment keeps the numeric header and bins readable by older tools.
-        ofs << "# BLAMM-v1 " << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
+        ofs << "# BLAMM-v2 " << model << (sample.empty() ? " theoretical" : " empirical" + sample) << "\n";
         ofs.close();
         if (!ofs)
                 throw runtime_error("Error writing histogram: " + filename);
@@ -140,11 +140,12 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
 void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& background,
                                     size_t length)
 {
-        map<float, float> spectrum;
+        map<long long, double> spectrum;
         motif.computeTheoreticalSpectrum(numBins, background, spectrum);
-        // Different spectrum scores can map to the same histogram bin.
-        for (const auto& entry : spectrum)
-                addObservation(entry.first, length * entry.second);
+        for (const auto& entry : spectrum) {
+                const size_t bin = entry.first <= 0 ? 0 : min<size_t>(entry.first, numBins - 1);
+                counts[bin].fetch_add(static_cast<size_t>(length * entry.second));
+        }
 }
 
 ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
@@ -191,7 +192,7 @@ ScoreHistogram::LoadResult ScoreHistogram::loadHistogram(const string& filename,
         getline(ifs >> ws, metadata);
         if (ifs.bad())
                 throw runtime_error("Cannot read histogram: " + filename);
-        const string prefix = "# BLAMM-v1 " + model;
+        const string prefix = "# BLAMM-v2 " + model;
         if (metadata != prefix + " theoretical" && metadata != prefix + " empirical" + sample)
                 return LoadResult::Incompatible;
         if (!validGrid)
@@ -347,53 +348,30 @@ unsigned int PvalueTable::index(const char* window) const
 }
 
 void Motif::computeTheoreticalSpectrum(size_t numBins, const array<float, 4>& background,
-                                       map<float, float>& spectrum) const
+                                       map<long long, double>& spectrum) const
 {
-        // compute linear transformation of PWM scores and round to nearest int
-        float minS = getMinScore();
-        float maxS = getMaxScore();
-
-        // A constant-score motif puts all probability at a single score.
-        if (minS == maxS) {
-                spectrum.clear();
-                spectrum[minS] = 1.0f;
-                return;
-        }
-
-        float range = maxS - minS;
-
-        float a = (float)numBins / range;
-        float b = -a*minS / (float)size();
-
-        std::vector<std::array<int, 4> > PWMInt(size());
-        for (size_t p = 0; p < size(); p++)
-                for (size_t k = 0; k < 4; k++)
-                        PWMInt[p][k] = (int)round(a*PWM[p][k]+b);
-
-        // compute the p-value spectrum
-        vector<map<int, float> > nbocc(size());
-
-        // initializes the map at position 0
-        for (size_t k = 0; k < 4; k++)
-                nbocc[0][PWMInt[0][k]] += background[k];
-
-        // computes PDF values
-        for (size_t pos = 1; pos < size(); pos++) {
-                for (const auto& it : nbocc[pos-1]) {
-                        for (size_t k = 0; k < 4; k++) {
-                                int score = it.first + PWMInt[pos][k];
-                                nbocc[pos][score] += nbocc[pos-1][it.first] * background[k];
-                        }
-                }
-        }
-
-        // generate the actual spectrum in the original score range
+        // Keep scores on the integer grid. Converting a grid point to a
+        // float score and back can move it to the preceding bin.
         spectrum.clear();
-        for (const auto& it : nbocc[size()-1]) {
-                //cout << it.first << "\t";
-                float score = ((float)it.first - size()*b)/a;
-                //cout << score << endl;
-                spectrum.insert(make_pair(score, it.second));
+        spectrum[0] = 1.0;
+        const double lo = getMinScore(), hi = getMaxScore();
+        if (lo == hi)
+                return;
+
+        const double scale = numBins / (hi - lo);
+        const double offset = lo / size();
+        for (size_t pos = 0; pos < size(); ++pos) {
+                // Visit the original motif in the same order on both strands.
+                // Probabilities always refer to the scanned reference base.
+                const auto& row = PWM[revComp ? size() - pos - 1 : pos];
+                map<long long, double> next;
+                for (size_t k = 0; k < 4; ++k) {
+                        const size_t base = revComp ? 3 - k : k;
+                        const long long delta = llround((row[base] - offset) * scale);
+                        for (const auto& state : spectrum)
+                                next[state.first + delta] += state.second * background[base];
+                }
+                spectrum.swap(next);
         }
 }
 
@@ -455,7 +433,7 @@ bool Motif::hasMaximumScore(const std::string& pattern) const
 
 float Motif::getMaxScore() const
 {
-        float maxScore = 0.0f;
+        double maxScore = 0.0;
 
         for (auto& pos : PWM) {
                 float maxAC = max<float>(pos[0], pos[1]);
@@ -468,7 +446,7 @@ float Motif::getMaxScore() const
 
 float Motif::getMinScore() const
 {
-        float minScore = 0.0f;
+        double minScore = 0.0;
 
         for (auto& pos : PWM) {
                 float minAC = min<float>(pos[0], pos[1]);
