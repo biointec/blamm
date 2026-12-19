@@ -294,6 +294,11 @@ class FastaInputTest(unittest.TestCase):
         (self.root / "genome.fa.dict").symlink_to("/dev/full")
         result = self.blamm("dict", "genome.fa", success=False)
         self.assertIn("genome.fa.dict", result.stderr)
+    @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
+    def test_failed_motif_write(self):
+        (self.root / "hist_genome_one.gnu").symlink_to("/dev/full")
+        result = self.blamm("hist", "motifs.jaspar", "genome.fa", success=False)
+        self.assertIn("hist_genome_one.gnu", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

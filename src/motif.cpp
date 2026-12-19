@@ -131,6 +131,8 @@ void ScoreHistogram::writeGNUPlotFile(const string& dir,
             << label << "\' with boxes\n";
 
         ofs.close();
+        if (!ofs)
+                throw runtime_error("Error writing plot script: " + filename);
 }
 
 void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& background,
