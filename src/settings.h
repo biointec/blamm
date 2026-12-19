@@ -30,6 +30,7 @@
 
 class Settings {
         std::string filename;
+        bool noConfig = false;
 
 public:
         size_t matrix_S_w;                      // sequence positions per row
@@ -43,6 +44,10 @@ public:
          * Default constructor
          */
         Settings();
+        // Select the configuration before opening any settings files.
+        bool parseConfigOption(int& index, int end, char** argv);
+        void load();
+        const std::string& configPath() const { return filename; }
         void validateMatrices(size_t length, size_t motifs, bool cuda = false) const;
         static size_t parseThreadCount(const char* value);
 

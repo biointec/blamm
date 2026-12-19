@@ -38,19 +38,47 @@ using namespace std;
 Settings::Settings() : matrix_S_w(250), matrix_S_h_cpu(128), matrix_S_h_gpu(3072),
         matrix_P_tile_min_zero_area(64*64), flushOutput(100000),
         pseudocount(0.25f)
+{}
+
+bool Settings::parseConfigOption(int& index, int end, char** argv)
 {
-        ifstream ifs;
-        for (const char* path : {"settings.cfg", "settings.cnf"}) {
-                ifs.open(path);
-                if (ifs) {
-                        filename = path;
-                        break;
-                }
-                if (errno != ENOENT)
-                        throw runtime_error(string("Cannot open ") + path);
+        const string arg(argv[index]);
+        if (arg != "--config" && arg != "--no-config")
+                return false;
+        if (noConfig || !filename.empty())
+                throw runtime_error("Specify only one of --config FILE or --no-config.");
+        if (arg == "--no-config")
+                noConfig = true;
+        else {
+                if (index + 1 >= end || !*argv[index + 1] || argv[index + 1][0] == '-')
+                        throw runtime_error("Expected a filename after --config.");
+                filename = argv[++index];
         }
-        if (filename.empty())
+        return true;
+}
+
+void Settings::load()
+{
+        if (noConfig)
                 return;
+        ifstream ifs;
+        if (!filename.empty()) {
+                ifs.open(filename);
+                if (!ifs)
+                        throw runtime_error("Cannot open " + filename);
+        } else {
+                for (const char* path : {"settings.cfg", "settings.cnf"}) {
+                        ifs.open(path);
+                        if (ifs) {
+                                filename = path;
+                                break;
+                        }
+                        if (errno != ENOENT)
+                                throw runtime_error(string("Cannot open ") + path);
+                }
+                if (filename.empty())
+                        return;
+        }
 
         string line;
         while (getline(ifs, line)) {
@@ -112,7 +140,9 @@ size_t Settings::parseThreadCount(const char* value)
 
 void Settings::printSettings() const
 {
-        if (filename.empty())
+        if (noConfig)
+                cout << "Ignoring settings files, using default values" << endl;
+        else if (filename.empty())
                 cout << "No settings file found, using default values" << endl;
         else
                 cout << "Loaded configuration from file " << filename << endl;

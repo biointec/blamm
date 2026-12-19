@@ -121,6 +121,7 @@ private:
         struct ScoreRange { double min, max; };
         std::vector<ScoreRange> bedScoreRanges;
         std::string outputFilename;     // occurrences filename
+        std::string thresholdsFilename = "PWMthresholds.txt"; // empty disables the table
         bool gzipOutput = false;
         std::unique_ptr<gzFile_s, decltype(&gzclose)> output{nullptr, gzclose};
         bool outputFailed = false;      // checked after joining the workers

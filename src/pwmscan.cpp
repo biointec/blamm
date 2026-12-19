@@ -70,12 +70,14 @@ void PWMScan::printUsage() const
 
         cout << " [options]\n";
         cout << "  -h\t--help\t\tdisplay help message\n";
+        cout << "  -q\t--quiet\t\tsuppress progress and routine messages\n";
         cout << "  -s\t--simple\tenable simple (slower) scan algorithm\n";
         cout << "  -c\t--cuda\t\tenable the CUDA scan algorithm\n";
         cout << "  -rc\t--revcompl\talso search the reverse strand for occurrences\n";
         cout << "      \t--count\t\twrite per-group, per-motif strand counts to counts.tsv or -o FILE\n";
         cout << "      \t--pvalues\tinclude a theoretical p-value for each GFF3 match\n";
         cout << "      \t--meme-background\tuse the background frequencies in the MEME file\n";
+        cout << "      \t--no-histograms\tignore saved histograms and use theoretical p-value cutoffs\n";
         cout << "      \t--require-precomputed\trequire compatible dictionaries and histograms\n\n";
 
         cout << " [options arg]\n";
@@ -85,6 +87,10 @@ void PWMScan::printUsage() const
         cout << "  -t\t--numthreads\tset the number of parallel threads [default = #cores]\n\n";
 
         cout << " [file_options]\n";
+        cout << "      \t--config FILE\tread settings only from FILE\n";
+        cout << "      \t--no-config\tuse built-in settings without reading a file\n";
+        cout << "      \t--thresholds-output FILE\twrite thresholds to FILE [default = PWMthresholds.txt]\n";
+        cout << "      \t--no-thresholds-output\tskip the threshold table\n";
         cout << "  -H\t--histdir\tdirectory where the histogram file(s) are stored [default = .]\n";
         cout << "  -o\t--output\tfilename or - for stdout [default = occurrences.gff3]\n";
         cout << "      \t\t\t.bed and .bed.gz select BED6, otherwise GFF3\n";
@@ -211,10 +217,9 @@ static bool sameFile(const string& first, const string& second)
 
 void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) const
 {
-        const string thresholds = "PWMthresholds.txt";
         auto protect = [&](const string& input) {
-                if (sameFile(thresholds, input))
-                        throw runtime_error("PWMthresholds.txt would overwrite input " + input);
+                if (!thresholdsFilename.empty() && sameFile(thresholdsFilename, input))
+                        throw runtime_error(thresholdsFilename + " would overwrite input " + input);
                 if (outputFilename != "-" && sameFile(outputFilename, input))
                         throw runtime_error(outputFilename + " would overwrite input " + input);
         };
@@ -223,6 +228,8 @@ void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) co
         protect(sequences + ".dict");
         protect("settings.cfg");
         protect("settings.cnf");
+        if (!settings.configPath().empty())
+                protect(settings.configPath());
         for (const auto& species : speciesContainer) {
                 for (const auto& file : species.getSequenceFilenames())
                         protect(file);
@@ -230,8 +237,8 @@ void PWMScan::checkOutputPaths(const string& motifs, const string& sequences) co
                         for (const auto& motif : motifContainer)
                                 protect(histdir + motifContainer.histogramName(species.getName(), motif) + ".dat");
         }
-        if (outputFilename != "-" && sameFile(outputFilename, thresholds))
-                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
+        if (!thresholdsFilename.empty() && outputFilename != "-" && sameFile(outputFilename, thresholdsFilename))
+                throw runtime_error(outputFilename + " conflicts with " + thresholdsFilename);
 }
 
 void PWMScan::checkOutputNames()
@@ -942,6 +949,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
         string format;
         bool requirePrecomputed = false;
+        bool noHistograms = false;
+        bool thresholdsSpecified = false;
+        bool quiet = false;
         bool useMemeBackground = false;
         // process optional arguments
         for (int i = 2; i < argc-2; i++) {
@@ -950,6 +960,23 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 if ((arg == "-h") || (arg == "--help")) {
                         printUsage();
                         exit(EXIT_SUCCESS);
+                } else if (arg == "-q" || arg == "--quiet") {
+                        quiet = true;
+                } else if (settings.parseConfigOption(i, argc-2, argv)) {
+                        continue;
+                } else if (arg == "--thresholds-output" || arg == "--no-thresholds-output") {
+                        if (thresholdsSpecified)
+                                throw runtime_error("Specify only one of --thresholds-output FILE or --no-thresholds-output.");
+                        thresholdsSpecified = true;
+                        if (arg == "--no-thresholds-output") {
+                                thresholdsFilename.clear();
+                        } else {
+                                if (i+1 >= argc-2 || !*argv[i+1] || argv[i+1][0] == '-')
+                                        throw runtime_error("Expected a file path after --thresholds-output.");
+                                thresholdsFilename = argv[++i];
+                        }
+                } else if (arg == "--no-histograms") {
+                        noHistograms = true;
                 } else if ((arg == "-rc") || (arg == "--revcompl")) {
                         revCompl = true;
                 } else if (arg == "--count") {
@@ -1007,10 +1034,14 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 }
         }
 
+        if (noHistograms && (requirePrecomputed || !histdir.empty()))
+                throw runtime_error("--no-histograms cannot be combined with --require-precomputed or --histdir.");
         selectOutputFormat(format);
         // All modules use cout for diagnostics, including the final message
         // in main(). Reserve the stdout descriptor for matches in pipe mode.
-        if (outputFilename == "-")
+        if (quiet)
+                cout.rdbuf(nullptr);
+        else if (outputFilename == "-")
                 cout.rdbuf(cerr.rdbuf());
         if (reportPvalues && outputFormat != OutputFormat::Gff3)
                 throw runtime_error("Per-hit p-values require GFF3 output. Use -f gff3.");
@@ -1031,6 +1062,7 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         allScores = (relThSpecified && relThreshold == 0.0f) ||
                     (pvalueSpecified && pvalue == 1.0f);
 
+        settings.load();
         cout << "Welcome to blamm -- PWM scan module" << endl;
 
         settings.printSettings();
@@ -1127,20 +1159,27 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         vector<vector<Cutoff>> cutoffs;
         if (pvalueSpecified && !allScores && pvalue > 0) {
                 for (const auto& species : speciesContainer) {
+                        if (noHistograms) {
+                                cutoffs.emplace_back(motifContainer.size(), Cutoff{false, 0});
+                                continue;
+                        }
                         motifContainer.generateWeights(species, settings.pseudocount);
                         cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
                 }
         }
 
         // C) scan the sequences
-        ofstream ofsCutoff("PWMthresholds.txt");
-        if (!ofsCutoff)
-                throw runtime_error("Cannot open output file: PWMthresholds.txt");
-        ofsCutoff.precision(numeric_limits<float>::max_digits10);
+        ofstream ofsCutoff;
+        if (!thresholdsFilename.empty()) {
+                ofsCutoff.open(thresholdsFilename);
+                if (!ofsCutoff)
+                        throw runtime_error("Cannot open output file: " + thresholdsFilename);
+                ofsCutoff.precision(numeric_limits<float>::max_digits10);
 
-        // A previously dangling symlink may now resolve to the new threshold file.
-        if (outputFilename != "-" && sameFile(outputFilename, "PWMthresholds.txt"))
-                throw runtime_error(outputFilename + " conflicts with PWMthresholds.txt");
+                // A previously dangling symlink may now resolve to the new threshold file.
+                if (outputFilename != "-" && sameFile(outputFilename, thresholdsFilename))
+                        throw runtime_error(outputFilename + " conflicts with " + thresholdsFilename);
+        }
         openOutput();
         const string destination = outputFilename == "-" ? "stdout" : outputFilename;
 
@@ -1208,12 +1247,13 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         const float minScore = motif.getMinScore(), maxScore = motif.getMaxScore();
                         if (outputFormat == OutputFormat::Bed)
                                 bedScoreRanges.push_back({minScore, maxScore});
-                        ofsCutoff << species.getName() << "\t" << motif.getName() << "\t"
-                                  << minScore << "\t" << motif.getThreshold()
-                                  << "\t" << maxScore << endl;
+                        if (ofsCutoff.is_open())
+                                ofsCutoff << species.getName() << "\t" << motif.getName() << "\t"
+                                          << minScore << "\t" << motif.getThreshold()
+                                          << "\t" << maxScore << endl;
                 }
-                if (!ofsCutoff)
-                        throw runtime_error("Cannot write output file: PWMthresholds.txt");
+                if (ofsCutoff.is_open() && !ofsCutoff)
+                        throw runtime_error("Cannot write output file: " + thresholdsFilename);
 
                 FastaBatch seqBatch(species);
 
@@ -1240,9 +1280,11 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         if (gzclose(output.release()) != Z_OK)
                 throw runtime_error("Cannot finish writing output file: " + destination);
 
-        ofsCutoff.close();
-        if (!ofsCutoff)
-                throw runtime_error("Cannot finish writing output file: PWMthresholds.txt");
+        if (ofsCutoff.is_open()) {
+                ofsCutoff.close();
+                if (!ofsCutoff)
+                        throw runtime_error("Cannot finish writing output file: " + thresholdsFilename);
+        }
 
         if (outputFormat == OutputFormat::Counts)
                 cout << "\nCounted " << totMatches << " matches. Wrote counts to " << destination << ".\n";

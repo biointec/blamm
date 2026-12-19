@@ -165,6 +165,33 @@ BLAMM_CUDA_BACKEND=fp16   blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.m
 
 Each module accepts `--help` for the full option list.
 
+### Running in a workflow
+
+Give each job its own output paths when scans share a working directory. For example, this scan writes the two named files and ignores settings and histograms left by other jobs.
+
+```bash
+blamm scan -t 4 -rc -pt 1e-4 --quiet --no-config --no-histograms \
+    --thresholds-output sample.thresholds.tsv -o sample.gff3.gz motifs.jaspar sample.fa.gz
+```
+
+To stream a count table with a specific configuration and leave no output files in the working directory, run
+
+```bash
+blamm scan -t 4 -rc -pt 1e-4 --quiet --config workflow.cfg --no-histograms \
+    --no-thresholds-output --count -o - motifs.jaspar sample.fa.gz
+```
+
+| Option | Commands | Effect |
+| --- | --- | --- |
+| `-q`, `--quiet` | `scan`, `hist`, `dict` | Suppress progress and routine messages. Warnings and errors still go to stderr. |
+| `--config FILE` | `scan`, `hist` | Read only this settings file. A missing or unreadable file is an error. |
+| `--no-config` | `scan`, `hist` | Use built-in settings and skip local settings files. |
+| `--no-histograms` | `scan` | Ignore saved histograms and use theoretical cutoffs for `-pt`. Dictionary reuse is unchanged. |
+| `--thresholds-output FILE` | `scan` | Write the plain-text threshold table to this path instead of `PWMthresholds.txt`. |
+| `--no-thresholds-output` | `scan` | Skip the threshold table, leaving any existing table untouched. |
+
+Use only one configuration option and one threshold output option per command. `--no-histograms` cannot be combined with `-H` or `--require-precomputed`.
+
 ## Output
 
 BLAMM writes [GFF3](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md) to `occurrences.gff3` by default. Choose a `.bed` filename for [BED6](https://samtools.github.io/hts-specs/BEDv1.pdf).
@@ -183,7 +210,7 @@ GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score b
 
 Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
 
-`PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score.
+By default, `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score. See [workflow options](#running-in-a-workflow) to rename or omit this file.
 
 ### Count matches per motif
 
@@ -196,11 +223,11 @@ blamm scan -rc -pt 1e-4 --count -o - motifs.jaspar sequences.mf
 
 The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `reverse` and `total`. Each group has one row per motif, including motifs with zero matches. Counts combine all sequences in the group. With `-rc`, a match on both strands at the same position counts twice. Without `-rc`, the reverse count is zero.
 
-The scan uses the same thresholds and tie checks as GFF3 output and still writes `PWMthresholds.txt`. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
+The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
 
 ### Pipes and compressed output
 
-Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr, and `PWMthresholds.txt` stays in the working directory. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
+Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr. The threshold table remains a separate file unless disabled. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
 
 ```bash
 blamm scan -rc -o matches.bed.gz motifs.jaspar sequences.mf
@@ -260,7 +287,7 @@ See the [reproduction instructions](benchmarks/README.md#reproduce), [raw measur
 
 ## Advanced settings
 
-BLAMM reads [`settings.cfg`](example/settings.cfg) from the working directory. If this file is absent, it looks for `settings.cnf`. Omitted settings use these defaults.
+By default, `scan` and `hist` read [`settings.cfg`](example/settings.cfg) from the working directory and fall back to `settings.cnf` when absent. Use `--config FILE` to select a different file or `--no-config` to skip both. Omitted settings use these defaults.
 
 ```text
 MATRIX_S_W                    250
