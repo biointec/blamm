@@ -301,6 +301,8 @@ void SpeciesContainer::write(const std::string& filename)
                 it.write(ofs);
 
         ofs.close();
+        if (!ofs)
+                throw runtime_error("Error writing dictionary: " + filename);
 }
 
 void SpeciesContainer::load(const string& filename, const string& directFasta)

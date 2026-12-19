@@ -289,6 +289,11 @@ class FastaInputTest(unittest.TestCase):
         os.link(data, self.root / "hist-rc_genome_two.gnu")
         self.blamm("hist", "motifs.jaspar", "seq.mf", success=False)
         self.assertEqual(data.read_text(), "untouched")
+    @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
+    def test_failed_species_write(self):
+        (self.root / "genome.fa.dict").symlink_to("/dev/full")
+        result = self.blamm("dict", "genome.fa", success=False)
+        self.assertIn("genome.fa.dict", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()
