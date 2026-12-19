@@ -69,7 +69,8 @@ Settings::Settings() : matrix_S_w(250), matrix_S_h(1000),
                             pseudocount > numeric_limits<float>::max() / 4 || (iss >> extra))
                                 throw invalid();
                 } else if (key == "FLUSHOUTPUT") {
-                        iss >> flushOutput;
+                        if (!readSize(iss, flushOutput) || (iss >> extra))
+                                throw invalid();
                 } else {
                         cerr << "WARNING: settings.cnf contains unknown key: " << key << endl;
                 }
