@@ -17,6 +17,15 @@ BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 FUSED = "--without-fused" not in sys.argv
 if not FUSED:
     sys.argv.remove("--without-fused")
+os.environ.pop("BLAMM_CUDA_WORKERS", None)
+os.environ.pop("BLAMM_CUDA_FAST_COUNT", None)
+
+
+def single_gpu(test):
+    # Select the first GPU inside the scheduler's allocation. Worker counts
+    # are per device, whereas -t is shared by all visible devices.
+    first = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    return patch.dict(os.environ, CUDA_VISIBLE_DEVICES=first)(test)
 
 
 class CudaBackendsTest(unittest.TestCase):
@@ -108,6 +117,7 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertEqual(len(names), 131)
                     self.assertEqual(len(rows), len(names))
 
+    @single_gpu
     def test_multiple_workers_and_fast_counts(self):
         (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
         for backend in (["fused", "fp16"] if FUSED else ["cublas"]):
@@ -123,6 +133,7 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertIn("3 scan worker(s)", result.stdout)
                     self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
 
+    @single_gpu
     def test_invalid_worker_options(self):
         for name, value in [("BLAMM_CUDA_WORKERS", "0"), ("BLAMM_CUDA_WORKERS", "-1"),
                             ("BLAMM_CUDA_WORKERS", "3"), ("BLAMM_CUDA_FAST_COUNT", "2")]:
@@ -148,6 +159,7 @@ class CudaBackendsTest(unittest.TestCase):
             self.assertEqual(counts.count(1), len(sequence))
 
     @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
+    @single_gpu
     def test_failed_gemm_aborts_scan(self):
         (self.root / "settings.cfg").write_text("MATRIX_S_W 125\nMATRIX_S_H_GPU 256\n")
         (self.root / "dense.fa").write_text(">dense\n" + "ACGT" * 450000 + "\n")
