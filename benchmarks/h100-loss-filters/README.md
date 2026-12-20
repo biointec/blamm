@@ -1,5 +1,7 @@
 # H100 NVL verification of perf/gpu-loss-filters at 0efdf0f
 
+For the follow-up on the cutoff fix in bd136a5, see the [H100 verification report](verification.md). The measurements and diagnostic patches below describe the earlier revision.
+
 The unmodified scanner was built for SM 90 with CUDA 12.9.1, CUTLASS 3.9.2, GCC 14.3 and oneMKL. The run used one GPU, six allocated CPUs, three workers, one BLAS thread, OMP_PROC_BIND=FALSE and local /tmp storage. The default fast count setting was used except for the explicit FP16 fallback check. The data matched all three SHA-256 digests in benchmarks/setup.sh.
 
 Each elapsed time covers a single process including input, threshold preparation and count output. The scan used -c -t 6 -rc -pt 1e-4 --count on 2,633 JASPAR CORE 2026 profiles. The default auto backend selected fused FP32. See [individual measurements and output hashes](results.tsv) and the [reference workload](../README.md#workload). Set `BLAMM_CUDA_WORKERS=3` and select `auto`, `cublas`, `fp16` or `int8` with `BLAMM_CUDA_BACKEND`. The fallback run used `fp16` with `BLAMM_CUDA_FAST_COUNT=0`.

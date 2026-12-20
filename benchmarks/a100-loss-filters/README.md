@@ -1,5 +1,7 @@
 # A100 verification of GPU loss filters
 
+This report covers 0efdf0f. The [H100 follow-up](../h100-loss-filters/verification.md) checks the fix in bd136a5 against the A100 candidate totals below.
+
 On a single A100-SXM4-80GB, the FP16 loss filter reduced full hg38 wall time by **27.3%** versus master. Unsigned INT8 was the fastest path at **42.21 s**. Both FP32 paths stayed within 1% of master on both references. All counts and threshold files matched. The remaining performance issue is extra CPU validation at cutoff ties.
 
 ## End-to-end counts
