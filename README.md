@@ -2,11 +2,11 @@
 
 [![CPU tests](https://github.com/biointec/blamm/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/biointec/blamm/actions/workflows/ci.yml)
 
-BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32, FP16 and INT8 kernels.
+BLAMM scans DNA sequences for position weight matrix (PWM) matches on CPUs and NVIDIA GPUs. It reads JASPAR and MEME motifs. Choose GFF3 or BED6 for individual matches, or TSV for counts by motif and strand.
 
-BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.09 seconds** using INT8 on a single GeForce RTX 4060 Ti. See the [GPU count benchmarks](#counting-matches-without-writing-individual-hits) or [compare per-hit scans](#end-to-end-scans-with-per-hit-output) with FIMO, MOODS, LightMotif and yamtk.
+BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.09 seconds** using INT8 on a single GeForce RTX 4060 Ti.
 
-**Upgrading from 1.x?** BLAMM 2.0.0 writes GFF3 by default and replaces `MATRIX_S_H` with separate CPU and GPU settings. See the [migration notes](CHANGELOG.md#breaking-changes) before updating existing workflows.
+[Quick start](#quick-start) · [Build](#build) · [Workflow options](#running-in-a-workflow) · [Benchmarks](#cpu-and-gpu-performance) · [Upgrading to 2.0.0](CHANGELOG.md#breaking-changes)
 
 ## Build
 
@@ -39,7 +39,7 @@ Common build options:
 | `-DBLAMM_CUDA=ON` | Require CUDA support |
 | `-DBLA_VENDOR=OpenBLAS` | Select OpenBLAS explicitly |
 | `-DBLA_VENDOR=Intel10_64lp` | Select the LP64 oneMKL interface |
-| `-DBLAMM_USE_MKL_BATCH=ON` | Use oneMKL's batched GEMM API; requires its headers and libraries |
+| `-DBLAMM_USE_MKL_BATCH=ON` | Use oneMKL’s batched GEMM API (requires oneMKL headers and libraries) |
 | `-DCMAKE_BUILD_TYPE=Debug` | Build with debugging information and assertions |
 
 Use a separate build directory when changing compilers or CUDA toolkits.
@@ -157,21 +157,14 @@ Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff 
 
 For theoretical `-pt`, all words tied at a score share the same p-value. For example, a unique best word of length six under a uniform background has probability `1/4096`. At `-pt 0.0001` that motif has no matches and its threshold is `inf`. At `-pt 0.000244140625` the best word qualifies. The endpoints `-pt 0` and `-pt 1` accept no words and all valid words, respectively.
 
-Useful scan options are `-rc` for both strands, `-t` for the CPU thread budget, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
+With `-c`, BLAMM uses all visible GPUs. To select a single GPU and a specific [backend](#fused-gpu-backends), set both environment variables for the scan.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
+CUDA_VISIBLE_DEVICES=0 BLAMM_CUDA_BACKEND=fp16 \
+    blamm scan -c -rc -pt 1e-4 motifs.jaspar sequences.mf
 ```
 
-Without a device restriction, BLAMM uses all visible GPUs. To select a backend explicitly, use one of the following commands.
-
-```bash
-BLAMM_CUDA_BACKEND=cublas blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
-BLAMM_CUDA_BACKEND=fused  blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
-BLAMM_CUDA_BACKEND=fp16   blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
-```
-
-Each module accepts `--help` for the full option list.
+Each command accepts `--help` for the full option list.
 
 ### Running in a workflow
 
@@ -276,44 +269,40 @@ A saved **empirical** histogram uses the original interpolated score cutoff. The
 
 ## CPU and GPU performance
 
-We scanned both strands of the complete human **hg38** reference with all **2,633 non-redundant JASPAR CORE 2026 motifs** at a nominal p-value threshold of 0.0001. The [workload](benchmarks/README.md#workload) follows [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) with a newer motif collection. BLAMM timings include reading the FASTA file, estimating the background, calculating thresholds, scanning and writing output.
+We scanned both strands of the human genome (hg38) with **2,633 JASPAR CORE 2026 motifs** at a nominal p-value threshold of 0.0001. BLAMM timings include reading the input, estimating the background, calculating thresholds, scanning and writing output.
 
 ### Counting matches without writing individual hits
 
-With `--count`, BLAMM writes one row per motif with forward and reverse totals. **Every run produced byte-identical count and threshold files**, with 1,780,568,938 matches in total.
+All six configurations counted **1,780,568,938 matches** and produced byte-identical count and threshold files.
 
-| GPU | FP16 baseline | FP16 loss filter | INT8 loss filter |
-| --- | ---: | ---: | ---: |
-| GeForce RTX 4060 Ti (8 GB) | 115.08 s | 58.09 s (1.98×) | **36.09 s (3.19×)** |
-| A100 SXM4 (80 GB) | 66.69 s | 46.50 s (1.43×) | **40.11 s (1.66×)** |
-| H100 NVL | 55.45 s | 38.38 s (1.44×) | **34.60 s (1.60×)** |
+| GPU | FP16 | INT8 |
+| --- | ---: | ---: |
+| GeForce RTX 4060 Ti (8 GB) | 58.09 s | **36.09 s** |
+| A100 SXM4 (80 GB) | 46.50 s | **40.11 s** |
+| H100 NVL | 38.38 s | **34.60 s** |
 
-Speedups compare the [loss filters](#gpu-loss-filters) at `bd136a5` with the FP16 score filter at `25ef908` on the same machine. Each run used one GPU, three scan workers and six CPU threads. For each loss filter on the A100, we report the mean of two runs. All other timings are single runs. H100 timings include candidate counters.
+Each `--count` scan used one GPU, three workers and six CPU threads. A100 times are means of two runs. RTX and H100 times are single runs. H100 timings include candidate counters.
 
-[Reproduce the counts](benchmarks/README.md#reproduce-the-gpu-counts) · [RTX 4060 Ti measurements](benchmarks/rtx4060ti-loss-filters.tsv) · [A100 report](benchmarks/a100-loss-filters/verification.md) · [H100 report](benchmarks/h100-loss-filters/verification.md)
+[Run a GPU count](#gpu-loss-filters) · [Reproduce the measurements](benchmarks/README.md#reproduce-the-gpu-counts)
 
 ### End-to-end scans with per-hit output
 
-BLAMM scanned hg38 and wrote **135.8 GB of GFF3** to SSD in **4 min 7 s** with FP16 on the RTX 4060 Ti and **19 min 4 s** on the CPU. This earlier comparison used BLAMM `e62a09b`, an Intel Core i7-13700F (16 cores, 24 threads) and Ubuntu 24.04 under WSL2.
+BLAMM wrote **135.8 GB of GFF3** to SSD in **4 min 7 s** on the RTX 4060 Ti with FP16 and **19 min 4 s** on an Intel Core i7-13700F. CPU workflows used 24 threads or processes. All runs used Ubuntu 24.04 under WSL2.
 
-**Hit sets and output formats differ across tools.** Each time covers one complete invocation, including the cost of writing uncompressed records.
+| Scanner | hg38 time | hg38 matches | Chromosome 1 time |
+| --- | ---: | ---: | ---: |
+| BLAMM GPU, fused FP16 | **246.57 s** | 1,780,568,938 | **14.60 s** |
+| BLAMM GPU, fused FP32 | 278.13 s | 1,780,568,938 | 23.40 s |
+| BLAMM GPU, cuBLAS | 758.72 s | 1,780,568,938 | 59.85 s |
+| BLAMM CPU, oneMKL | **1,143.78 s** | 1,780,568,938 | **85.27 s** |
+| MOODS 1.9.4.1 (Python) | 1,863.42 s | 3,428,052,500 | 164.44 s |
+| LightMotif 0.10.1 (Python) | 2,415.69 s | 1,952,230,182 | 191.98 s |
+| yamtk 2.3.2 | 2,932.46 s | 1,775,694,287 | 231.81 s |
+| FIMO 5.5.9 | — | — | 5,207.56 s |
 
-| Scanner | hg38 time | hg38 matches | Chromosome 1 time | Chromosome 1 matches |
-| --- | ---: | ---: | ---: | ---: |
-| BLAMM CPU, oneMKL (default height 128) | 1,143.78 s | 1,780,568,938 | 85.27 s | 134,556,472 |
-| BLAMM GPU, cuBLAS | 758.72 s | 1,780,568,938 | 59.85 s | 134,556,472 |
-| BLAMM GPU, fused FP32 | 278.13 s | 1,780,568,938 | 23.40 s | 134,556,472 |
-| BLAMM GPU, fused FP16 | 246.57 s | 1,780,568,938 | 14.60 s | 134,556,472 |
-| MOODS 1.9.4.1 (Python) | 1,863.42 s | 3,428,052,500 | 164.44 s | 257,713,480 |
-| LightMotif 0.10.1 (Python) | 2,415.69 s | 1,952,230,182 | 191.98 s | 141,708,534 |
-| yamtk 2.3.2 | 2,932.46 s | 1,775,694,287 | 231.81 s | 134,151,068 |
-| FIMO 5.5.9 | — | — | 5,207.56 s | 133,913,141 |
+**Hit counts and output formats differ across tools.** Each time includes writing uncompressed records. We ran FIMO on chromosome 1 only.
 
-BLAMM CPU was the fastest CPU workflow in this comparison. On hg38 it was 1.63× as fast as MOODS, which reported 1.93× as many hits. Against yamtk, which reported a similar number of hits, the ratio was 2.56×.
-
-CPU workflows used 24 threads or processes. The MOODS and LightMotif adapters write six-column TSV. FIMO and yamtk report p-values along with their hits. We limited FIMO to chromosome 1 after that run took 87 minutes. The [benchmark report](benchmarks/README.md) explains the differences in reported matches, including how tools handle short motifs.
-
-[Reproduce the comparison](benchmarks/README.md#reproduce) · [Raw measurements](benchmarks/results.tsv) · [CPU optimizations](benchmarks/README.md#what-changed-on-the-cpu) · [JASPAR CORE 2018 results](benchmarks/2018.md)
+[Benchmark methods and results](benchmarks/README.md#workload) · [Reproduce the comparison](benchmarks/README.md#reproduce)
 
 ## Advanced settings
 
@@ -328,7 +317,7 @@ PSEUDOCOUNT                   0.25
 FLUSHOUTPUT                   100000
 ```
 
-`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. All CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently. Replace the former shared height setting with these two keys when migrating an existing configuration.
+`MATRIX_S_W` sets the sequence matrix width. CPU scans and empirical histograms use `MATRIX_S_H_CPU`. All CUDA backends use `MATRIX_S_H_GPU`. You can override either height independently.
 
 Smaller CPU matrices can improve cache reuse. Taller GPU matrices process more sequence per kernel launch and require more device memory. `MATRIX_P_TILE_MIN_ZERO_AREA` controls motif matrix tiling.
 
