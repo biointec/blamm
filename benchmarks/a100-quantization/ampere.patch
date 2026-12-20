@@ -1,0 +1,13 @@
+--- q-v2.cu
++++ q-a100.cu
+@@ -139,9 +139,7 @@
+         else if(tiles==2) FIREH(4);
+         else FIREH(0);
+     } else if(fp8) {
+-        if(tiles==1) FIRE(float,1);
+-        else if(tiles==2) FIRE(float,2);
+-        else FIRE(float,0);
++        return cudaErrorNotSupported;
+     } else {
+         if(tiles==1) FIRE(int,1);
+         else if(tiles==2) FIRE(int,2);

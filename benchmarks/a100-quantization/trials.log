@@ -1,0 +1,75 @@
+chr1 fp16 1 Sun Dec 20 09:32:58 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+12.28 11.15 0.78 315968
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 half 1 Sun Dec 20 09:33:10 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+4.50 9.07 0.64 319752
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 u8 1 Sun Dec 20 09:33:15 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+3.86 8.23 0.56 318128
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 sm80 1 Sun Dec 20 09:33:19 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+6.14 11.14 0.56 315372
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 sm80 2 Sun Dec 20 09:33:25 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+6.11 11.10 0.55 312872
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 u8 2 Sun Dec 20 09:33:31 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+3.83 8.10 0.58 316284
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 half 2 Sun Dec 20 09:33:35 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+4.34 8.99 0.55 320236
+Counted 134556472 matches. Wrote counts to hits.tsv.
+chr1 fp16 2 Sun Dec 20 09:33:39 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+6.22 11.15 0.58 312316
+Counted 134556472 matches. Wrote counts to hits.tsv.
+hg38 fp16 1 Sun Dec 20 09:33:46 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+66.90 124.80 1.24 340508
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 half 1 Sun Dec 20 09:34:53 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+46.79 99.85 1.33 324064
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 u8 1 Sun Dec 20 09:35:40 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+39.58 88.28 1.16 318864
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 sm80 1 Sun Dec 20 09:36:19 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+66.35 124.01 1.22 338860
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 sm80 2 Sun Dec 20 09:37:28 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+66.26 123.45 1.23 338312
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 half 2 Sun Dec 20 09:38:34 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+46.76 101.04 1.16 319000
+Counted 1780568938 matches. Wrote counts to hits.tsv.
+hg38 fp16 2 Sun Dec 20 09:39:21 UTC 2026
+PWMthresholds.txt: OK
+hits.tsv: OK
+66.70 124.56 1.22 339468
+Counted 1780568938 matches. Wrote counts to hits.tsv.
