@@ -13,16 +13,20 @@ Three host workers per GPU overlap CPU processing of candidate matches with devi
 
 One invocation per whole-genome configuration. These timings include composition estimation, threshold construction, scanning and count output. Each run counted 1,780,568,938 matches. The per-motif strand counts and thresholds matched byte for byte across both precisions and both systems.
 
-[Individual measurements](results.tsv) use three source labels. `stock` is the published revision e62a09b. `probe` is that revision with worker concurrency, the optional shortcut and phase timers. `branch` identifies fresh A100 verification runs using the implementation in this branch, based on 3b8df27. It uses validated, BLAMM-specific options and one future per worker to propagate errors. It omits the prototype's phase timers. The H100 results are from an independent run of the same prototype. Repeated rows represent separate invocations.
+[Individual measurements](results.tsv) use three source labels. `stock` is the published revision e62a09b. `probe` is that revision with worker concurrency, the optional shortcut and phase timers. `branch` identifies verification runs with the implementation based on 3b8df27. It uses validated, BLAMM-specific options and one future per worker to propagate errors. It omits the prototype's phase timers. Repeated rows represent separate invocations.
 
-### Branch verification on A100
+### Branch verification
 
-| Input | FP16 (s) | Fused FP32 (s) | Matches |
-|---|---:|---:|---:|
-| Chromosome 1 | 6.14 | 11.72 | 134,556,472 |
-| hg38 | 66.61 | 140.59 | 1,780,568,938 |
+| GPU | Input | FP16 (s) | Fused FP32 (s) | Matches |
+|---|---|---:|---:|---:|
+| A100 SXM4 80 GB | Chromosome 1 | 6.14 | 11.72 | 134,556,472 |
+| A100 SXM4 80 GB | hg38 | 66.61 | 140.59 | 1,780,568,938 |
+| H100 NVL | Chromosome 1 | 5.15 | 9.76 | 134,556,472 |
+| H100 NVL | hg38 | 55.26 | 118.54 | 1,780,568,938 |
 
-Each check used three workers and the count shortcut. All four count tables and threshold files matched the corresponding reference byte for byte. H100 timings above are for the prototype only.
+Each row shows one run per precision with three workers and the count shortcut. All count tables and threshold files matched the corresponding reference byte for byte.
+
+On the H100, commit `98ccc08` counted hg38 2.52× faster with FP16 and 1.69× faster with fused FP32 than the respective stock runs above. FP16 was 2.15× as fast as fused FP32. The H100 verification used `-t 6` and local storage in `/tmp`. The TSV also records chromosome 1 runs with each optimization enabled separately.
 
 ## What changed
 
