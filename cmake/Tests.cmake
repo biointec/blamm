@@ -53,7 +53,7 @@ if(BLAMM_TEST_CUDA)
         LABELS cuda RESOURCE_LOCK blamm_gpu)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_library(fail_sgemm MODULE tests/fail_sgemm.cpp)
-        target_link_libraries(fail_sgemm PRIVATE CUDA::cublas)
+        target_link_libraries(fail_sgemm PRIVATE CUDA::cublas ${CMAKE_DL_LIBS})
         set_tests_properties(cuda_backends PROPERTIES
             ENVIRONMENT "BLAMM_TEST_FAIL_SGEMM=$<TARGET_FILE:fail_sgemm>")
     endif()

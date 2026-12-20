@@ -149,17 +149,20 @@ class CudaBackendsTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
     def test_failed_gemm_aborts_scan(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 125\nMATRIX_S_H_GPU 256\n")
+        (self.root / "dense.fa").write_text(">dense\n" + "ACGT" * 450000 + "\n")
+        (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
         for workers in ("1", "2"):
             with self.subTest(workers=workers), patch.dict(
                 os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"],
                 BLAMM_CUDA_WORKERS=workers,
             ):
-                # Several small blocks exercise concurrent failures on one device.
-                (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
                 result = self.run_blamm("cublas", "scan", "-c", "-t", "6", "-rt", "0",
-                                        "motifs.jaspar", "sequences.mf", success=False)
+                                        "-o", "failed.bed", "one.jaspar", "dense.fa", success=False)
                 self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
                 self.assertNotIn("Wrote ", result.stdout)
+                # Without cancellation the surviving worker writes 1,768,000 rows.
+                self.assertLess((self.root / "failed.bed").stat().st_size, 10_000_000)
 
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
