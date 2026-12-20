@@ -234,7 +234,7 @@ The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `r
 The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
 
 #### GPU loss filters
-See the [H100 comparison of all four GPU paths](benchmarks/h100-loss-filters/README.md) for whole-genome count timings and the candidate filtering diagnostic.
+See the [A100](benchmarks/a100-loss-filters/README.md) and [H100](benchmarks/h100-loss-filters/README.md) comparisons of all four GPU paths for whole-genome count timings and the candidate filtering diagnostic.
 
 For theoretical counts on supported GPUs, `fp16` automatically uses a faster candidate filter. You can also request `int8` explicitly. For example, with three workers on one GPU, run
 
