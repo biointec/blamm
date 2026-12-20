@@ -144,6 +144,11 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertIn("3 scan worker(s)", result.stdout)
                     self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
 
+        for args in [(), ("--count",)]:
+            result = self.scan("auto", "-pt", "0.01", *args)
+            self.assertIn("FP32", result.stdout)
+
+        expected = (self.root / "counts.tsv").read_bytes()
         # A mixed group must fail before truncating a previous output file.
         error = self.scan("int8", "--count", "-pt", "0.01", success=False)
         self.assertRegex(error.stderr, "INT8 (requires theoretical cutoffs|CUDA backend unavailable)")
@@ -254,6 +259,40 @@ class CudaBackendsTest(unittest.TestCase):
             ">long\n" + "".join(b + " [ " + ("10 " if b == "A" else "0 ") * 129 + "]\n" for b in "ACGT"))
         self.assertNotIn("FP16 loss filter", self.run_blamm("fp16", *args).stdout)
         self.assertIn("motifs up to 128", self.run_blamm("int8", *args, success=False).stderr)
+
+    @single_gpu
+    def test_automatic_precision(self):
+        # A fused build may only have FP32, or FP16 but no SM80 loss kernels.
+        fallback = "fused FP32" if FUSED else "cuBLAS FP32"
+        explicit = "fused" if FUSED else "cublas"
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 128\n")
+        flags = ("-pt", "0.01", "--no-histograms")
+        for extra, name in [(("--count",), "counts.tsv"), (("--pvalues",), "occurrences.gff3"),
+                            (("-f", "bed"), "occurrences.bed")]:
+            with self.subTest(extra=extra):
+                file = self.root / name
+                result = self.scan(explicit, *flags, *extra)
+                self.assertIn(fallback, result.stdout)
+                expected = sorted(file.read_bytes().splitlines())
+                cutoffs = (self.root / "PWMthresholds.txt").read_bytes()
+                selected = fallback
+                if FUSED:
+                    probe = self.scan("fp16", *flags, *extra)
+                    if "--count" not in extra:
+                        selected = "fused FP16"
+                    elif "FP16 loss filter" in probe.stdout:
+                        selected = "INT8 loss"
+                result = self.scan("auto", *flags, *extra)
+                self.assertIn("GPU 0: " + selected, result.stdout)
+                self.assertEqual(expected, sorted(file.read_bytes().splitlines()))
+                self.assertEqual(cutoffs, (self.root / "PWMthresholds.txt").read_bytes())
+
+        with patch.dict(os.environ, BLAMM_CUDA_FAST_COUNT="0"):
+            self.assertIn(fallback, self.scan("auto", "--count", *flags).stdout)
+        (self.root / "settings.cfg").write_text("MATRIX_S_H_GPU 129\n")
+        self.assertIn(fallback, self.scan("auto", "--count", *flags).stdout)
+        for args in [("-at", "2"), ("-rt", "1"), ("-pt", "0"), ("--count", "-pt", "1")]:
+            self.assertIn(fallback, self.scan("auto", *args).stdout)
 
     @single_gpu
     def test_invalid_worker_options(self):

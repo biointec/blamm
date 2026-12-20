@@ -683,12 +683,16 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
 }
 
 #ifdef HAVE_FUSED_CUDA
-// Select one filter for the entire scan before opening any output files.
-// FP16 has a general score kernel. INT8 only implements loss filtering.
-void PWMScan::selectLossFilter(const vector<vector<Cutoff>>& cutoffs)
+// A packed filter is shared by all workers and groups. Any incompatible
+// cutoff or device leaves auto on the FP32 paths selected during setup.
+void PWMScan::selectCudaFilter(const vector<vector<Cutoff>>& cutoffs, bool automatic)
 {
         const bool integer = cudaFilter == CudaFilter::INT8Loss;
-        if (simpleMode || outputFormat != OutputFormat::Counts || !cudaFastCount || cutoffs.empty()) {
+        const bool counts = outputFormat == OutputFormat::Counts;
+        // Explicit FP16 per-hit scans already have their score filter.
+        if (!counts && !automatic && !integer)
+                return;
+        if (simpleMode || cutoffs.empty() || (counts && !cudaFastCount) || (integer && !counts)) {
                 if (integer)
                         throw runtime_error("INT8 requires GPU --count with 0 < -pt < 1 and fast counting enabled.");
                 return;
@@ -701,8 +705,8 @@ void PWMScan::selectLossFilter(const vector<vector<Cutoff>>& cutoffs)
                         return;
                 }
         }
-        if (motifContainer.getMaxMotifLen() > LossInputs::maxLength ||
-            settings.matrix_S_h_gpu % LossInputs::rowBlock != 0) {
+        if (counts && (motifContainer.getMaxMotifLen() > LossInputs::maxLength ||
+                       settings.matrix_S_h_gpu % LossInputs::rowBlock != 0)) {
                 if (integer)
                         throw runtime_error("INT8 requires motifs up to 128 bases and MATRIX_S_H_GPU "
                                             "a multiple of 128.");
@@ -712,13 +716,18 @@ void PWMScan::selectLossFilter(const vector<vector<Cutoff>>& cutoffs)
                 return; // Already checked the requested backend on every device.
 
         for (int device = 0; device < numDevices; ++device) {
-                if (initializeLossFilter(device) != cudaSuccess) {
-                        cudaGetLastError(); // An optional probe must not poison the FP16 fallback.
+                if (!fusedDevices[device])
+                        return;
+                const auto status = counts ? initializeLossFilter(device) : initializeFused(device, true);
+                if (status != cudaSuccess) {
+                        cudaGetLastError(); // Clear the optional probe's error before falling back.
                         return;
                 }
         }
-        cudaFilter = CudaFilter::FP16Loss;
-        cout << "Using FP16 loss filter" << endl;
+        if (!counts)
+                cudaFilter = CudaFilter::FP16;
+        else
+                cudaFilter = automatic ? CudaFilter::INT8Loss : CudaFilter::FP16Loss;
 }
 #endif
 
@@ -1200,6 +1209,23 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         else if (pvalueSpecified)
                 cout << "P-value motif score threshold set to: " << pvalue << endl;
 
+        // Validate identifiers before truncating either output file.
+        checkOutputNames();
+        checkOutputPaths(motifFilename, argv[argc-1]);
+
+        // Validate every group before touching either output or writing a pipe header.
+        vector<vector<Cutoff>> cutoffs;
+        if (pvalueSpecified && !allScores && pvalue > 0) {
+                for (const auto& species : speciesContainer) {
+                        if (noHistograms) {
+                                cutoffs.emplace_back(motifContainer.size(), Cutoff{false, 0});
+                                continue;
+                        }
+                        motifContainer.generateWeights(species, settings.pseudocount);
+                        cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
+                }
+        }
+
         if (cudaMode) {
 #ifdef HAVE_CUDA
                 cudaError_t status = cudaGetDeviceCount(&numDevices);
@@ -1249,9 +1275,6 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         if (backend == "fused" && !fusedDevices[device])
                                 throw runtime_error("Fused FP32 CUDA backend unavailable on GPU " +
                                                     to_string(device) + ": " + unavailable);
-                        cout << "GPU " << device << ": "
-                             << (integer ? "INT8 loss" : fp16 ? "fused FP16" :
-                                 fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
                 }
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
@@ -1266,6 +1289,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 throw runtime_error("BLAMM_CUDA_FAST_COUNT must be 0 or 1");
                         cudaFastCount = string(value) == "1";
                 }
+#ifdef HAVE_FUSED_CUDA
+                if (backend == "auto" || fp16 || integer)
+                        selectCudaFilter(cutoffs, backend == "auto");
+#endif
+                for (int device = 0; device < numDevices; ++device) {
+                        cout << "GPU " << device << ": "
+                             << (cudaFilter == CudaFilter::INT8Loss ? "INT8 loss" :
+                                 cudaFilter == CudaFilter::FP16Loss ? "FP16 loss filter" :
+                                 cudaFilter == CudaFilter::FP16 ? "fused FP16" :
+                                 fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
+                }
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;
                 cout << "Using " << cudaWorkers << " scan worker(s) per GPU device" << endl;
 #else
@@ -1275,28 +1309,6 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         } else {
                 cout << "Using " << numThreads << " thread(s)" << endl;
         }
-
-        // Validate identifiers before truncating either output file.
-        checkOutputNames();
-        checkOutputPaths(motifFilename, argv[argc-1]);
-
-        // Validate every group before touching either output or writing a pipe header.
-        vector<vector<Cutoff>> cutoffs;
-        if (pvalueSpecified && !allScores && pvalue > 0) {
-                for (const auto& species : speciesContainer) {
-                        if (noHistograms) {
-                                cutoffs.emplace_back(motifContainer.size(), Cutoff{false, 0});
-                                continue;
-                        }
-                        motifContainer.generateWeights(species, settings.pseudocount);
-                        cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
-                }
-        }
-
-#ifdef HAVE_FUSED_CUDA
-        if (cudaFilter != CudaFilter::Scores)
-                selectLossFilter(cutoffs);
-#endif
 
         // C) scan the sequences
         ofstream ofsCutoff;

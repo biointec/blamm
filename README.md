@@ -59,9 +59,17 @@ cmake --build build-gpu --parallel
 
 With the default `BLAMM_FUSED_CUDA=AUTO`, CMake enables fusion when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
 
-By default, GPU scans use fused FP32 on supported devices and fall back to cuBLAS. Set `BLAMM_CUDA_BACKEND` to `fused`, `cublas`, `fp16` or [`int8` for theoretical counts](#gpu-loss-filters) to request a specific backend. An explicit request fails if any selected GPU cannot run that backend.
+With `BLAMM_CUDA_BACKEND=auto` (the default), BLAMM selects a filter for the scan.
 
-The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. Its general score filter rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. When a score is needed, the CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
+| Scan | Preferred GPU filter |
+| --- | --- |
+| Theoretical `-pt` with `--count` | [INT8 loss filter](#gpu-loss-filters) on compute capability 8.0 or later |
+| Theoretical `-pt` with GFF3 or BED6 output | FP16 on compute capability 7.5 or later |
+| Empirical, relative or absolute cutoffs, or `-pt` equal to 0 or 1 | FP32 |
+
+Automatic selection requires compatible kernels on every selected GPU and theoretical cutoffs for every motif and sequence group to use INT8 or FP16. Otherwise BLAMM uses fused FP32 where available and cuBLAS elsewhere. Set `BLAMM_CUDA_BACKEND` to `fused` (FP32), `cublas`, `fp16` or `int8` to override selection. An unsupported explicit request fails before output files are opened.
+
+The FP16 score filter rounds motif weights upward and accumulates in FP32. For per-hit output, the CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
 
 GPU scans use one scan worker per device by default. Set `BLAMM_CUDA_WORKERS=3` to overlap GPU computation with CPU filtering. Each worker allocates its own CUDA buffers. See [GPU worker tuning](benchmarks/gpu-workers/README.md) for memory use and thread limits.
 
@@ -230,10 +238,10 @@ The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMt
 
 For theoretical counts, GPU scans skip coordinate lookup and score reconstruction. Set `BLAMM_CUDA_FAST_COUNT=0` to disable this shortcut. Empirical thresholds, absolute and relative score cutoffs, and per-hit output keep their usual scoring path.
 
-With `BLAMM_CUDA_BACKEND=fp16`, BLAMM automatically uses the FP16 loss filter when available. To try the INT8 filter with [the benchmark settings](#counting-matches-without-writing-individual-hits), run the following command on one GPU.
+BLAMM selects INT8 automatically for eligible counts. To use the FP16 loss filter instead, set `BLAMM_CUDA_BACKEND=fp16`. To [count both strands](#counting-matches-without-writing-individual-hits) on one GPU, run
 
 ```bash
-BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=int8 \
+CUDA_VISIBLE_DEVICES=0 BLAMM_CUDA_WORKERS=3 \
     blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
 ```
 
@@ -245,7 +253,7 @@ Both loss filters require the following conditions.
 - `--count` with fast counting enabled and a theoretical `-pt` strictly between 0 and 1 for every motif and sequence group. Use `--no-histograms` if you intend to ignore saved empirical cutoffs.
 - Motifs up to 128 bases and `MATRIX_S_H_GPU` divisible by 128. The default height is 3072.
 
-When these conditions are unmet, `fp16` keeps using its general score filter on supported devices. An explicit `int8` request fails before opening output files. The GPU default remains FP32.
+If any condition fails for a count scan, `auto` uses FP32, `fp16` uses its general score filter on supported devices and an explicit `int8` request fails.
 
 ### Pipes and compressed output
 

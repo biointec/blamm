@@ -168,7 +168,7 @@ private:
         std::vector<Cutoff> histogramCutoffs(const Species& species, bool requirePrecomputed) const;
         void preparePvalues(const std::vector<Cutoff>& cutoffs);
 #ifdef HAVE_FUSED_CUDA
-        void selectLossFilter(const std::vector<std::vector<Cutoff>>& cutoffs);
+        void selectCudaFilter(const std::vector<std::vector<Cutoff>>& cutoffs, bool automatic);
 #endif
         void checkOutputPaths(const std::string& motifs, const std::string& sequences) const;
         void mergeCounts(const ScanResults& results);
