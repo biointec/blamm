@@ -164,12 +164,15 @@ class CudaBackendsTest(unittest.TestCase):
                 for counts in seen.values():
                     self.assertEqual(counts.count(1), len(sequence))
 
-    @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
-    @single_gpu
-    def test_failed_gemm_aborts_scan(self):
+    def prepare_failure_scan(self):
         (self.root / "settings.cfg").write_text("MATRIX_S_W 125\nMATRIX_S_H_GPU 256\n")
         (self.root / "dense.fa").write_text(">dense\n" + "ACGT" * 450000 + "\n")
         (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
+
+    @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
+    @single_gpu
+    def test_failed_gemm_aborts_scan(self):
+        self.prepare_failure_scan()
         for workers in ("1", "2"):
             with self.subTest(workers=workers), patch.dict(
                 os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"],
@@ -181,6 +184,18 @@ class CudaBackendsTest(unittest.TestCase):
                 self.assertNotIn("Wrote ", result.stdout)
                 # Without cancellation the surviving worker writes 1,768,000 rows.
                 self.assertLess((self.root / "failed.bed").stat().st_size, 10_000_000)
+
+    @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
+    @single_gpu
+    def test_failed_gpu_output_aborts_scan(self):
+        self.prepare_failure_scan()
+        for threads in (3, 6):
+            with self.subTest(threads=threads), patch.dict(os.environ, BLAMM_CUDA_WORKERS="3"):
+                result = self.run_blamm("auto", "scan", "-c", "-t", str(threads), "-rt", "0",
+                                        "-o", "/dev/full", "one.jaspar", "dense.fa", success=False)
+                self.assertIn("Cannot write output file", result.stderr)
+                self.assertNotIn("Wrote ", result.stdout)
+                self.assertNotIn("100%", result.stdout)
 
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")

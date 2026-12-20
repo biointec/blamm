@@ -887,7 +887,9 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
         const size_t slots = groupCounts.empty() ?
                 min(4 * cudaWorkers, numThreadsPerDevice - cudaWorkers) : 0;
         cout << "Using " << slots << " output writer slot(s) per GPU device\n";
-        auto scan = [&](size_t i) {
+        // A late-starting task can run during stack unwinding after another
+        // worker failed. Keep its assigned budget alive until the task exits.
+        auto scan = [this, slots, speciesID, &progInd, &seqBatch](size_t i) {
                 try {
                         const size_t writers = slots / cudaWorkers + (i / numDevices < slots % cudaWorkers);
                         scanThreadCUBLAS(i % numDevices, writers, speciesID, progInd, seqBatch);
