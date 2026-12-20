@@ -295,6 +295,27 @@ class CudaBackendsTest(unittest.TestCase):
             self.assertIn(fallback, self.scan("auto", *args).stdout)
 
     @single_gpu
+    def test_automatic_workers(self):
+        # The two groups share one invocation but have different amounts of work.
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 8\nMATRIX_S_H_GPU 128\n")
+        (self.root / "large.fa").write_text(">large\n" + "ACGT" * 2048 + "\n")
+        (self.root / "groups.mf").write_text("small sequences.fa\nlarge large.fa\n")
+        for flags, name in [(("--count",), "counts.tsv"), ((), "occurrences.gff3")]:
+            args = ("-pt", "0.001", "-rc", *flags, "motifs.jaspar", "groups.mf")
+            output = self.root / name
+            with patch.dict(os.environ, BLAMM_CUDA_WORKERS="1"):
+                result = self.run_blamm("auto", "scan", "-c", "-t", "6", *args)
+                self.assertEqual(result.stdout.count("Using 1 scan worker(s)"), 2)
+                expected = sorted(output.read_bytes().splitlines())
+            for threads, count in [(1, 1), (2, 2 if flags else 1), (4, 3 if flags else 2), (6, 3)]:
+                with self.subTest(flags=flags, threads=threads):
+                    result = self.run_blamm("auto", "scan", "-c", "-t", str(threads), *args)
+                    workers = [int(line.split()[1]) for line in result.stdout.splitlines()
+                               if "scan worker(s)" in line]
+                    self.assertEqual(workers, [1, count])
+                    self.assertEqual(expected, sorted(output.read_bytes().splitlines()))
+
+    @single_gpu
     def test_invalid_worker_options(self):
         for name, value in [("BLAMM_CUDA_WORKERS", "0"), ("BLAMM_CUDA_WORKERS", "-1"),
                             ("BLAMM_CUDA_WORKERS", "3"), ("BLAMM_CUDA_FAST_COUNT", "2")]:

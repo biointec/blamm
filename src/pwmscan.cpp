@@ -942,26 +942,57 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
         mergeCounts(results);
 }
 
+size_t PWMScan::automaticCudaWorkers(size_t speciesID) const
+{
+        // For per-hit scans leave room for one writer per worker. Avoid
+        // allocating extra copies of the matrices for small sequence groups.
+        const size_t h = settings.matrix_S_h_gpu, w = settings.matrix_S_w;
+        const size_t blocks = speciesContainer[speciesID].getTotalSeqLength() / (h * w);
+        const size_t budget = groupCounts.empty() ? numThreadsPerDevice / 2 : numThreadsPerDevice;
+        size_t workers = min({size_t(3), budget, blocks / numDevices});
+        if (workers < 2)
+                return 1;
+
+        // Budget for the largest buffers across backends: FP32 scores, two
+        // matrices each of indices and hit scores, padded inputs and thresholds.
+        // Leave a quarter of free memory for the runtime and other allocations.
+        const size_t motifs = motifContainer.size(), length = motifContainer.getMaxMotifLen();
+        const size_t bytes = sizeof(float) * (5 * h * motifs + motifs +
+                4 * (length + 7) * (motifs + 31) + 4 * (w + length + 7) * (h + 7));
+        for (int device = 0; device < numDevices; ++device) {
+                size_t freeBytes, totalBytes;
+                if (cudaSetDevice(device) != cudaSuccess ||
+                    cudaMemGetInfo(&freeBytes, &totalBytes) != cudaSuccess) {
+                        cudaGetLastError();
+                        return 1;
+                }
+                workers = min(workers, (freeBytes - freeBytes / 4) / bytes);
+        }
+        return max(size_t(1), workers);
+}
+
 void PWMScan::scanPWMCUBLAS(size_t speciesID,
                             FastaBatch& seqBatch)
 {
         // Each worker owns its CUDA buffers and takes blocks from the shared
         // input queue. Futures also join launched workers if a launch fails.
         ProgressIndicator progInd;
-        vector<future<void>> workers(numDevices * cudaWorkers);
+        const size_t workerCount = requestedCudaWorkers ? requestedCudaWorkers : automaticCudaWorkers(speciesID);
+        cout << "Using " << workerCount << " scan worker(s) per GPU device" << endl;
+        vector<future<void>> workers(numDevices * workerCount);
         // Reserve one host thread per scan worker. Distribute the remaining
         // writer slots evenly, retaining the four-slot cap per worker.
         const size_t slots = groupCounts.empty() ?
-                min(4 * cudaWorkers, numThreadsPerDevice - cudaWorkers) : 0;
+                min(4 * workerCount, numThreadsPerDevice - workerCount) : 0;
         cout << "Using " << slots << " output writer slot(s) per GPU device\n";
         if (cudaFastCount && !groupCounts.empty() &&
             any_of(pvalueTables.begin(), pvalueTables.end(), [](const PvalueTable& t) { return t.filters(); }))
                 cout << "Using fast counting for theoretical p-value thresholds\n";
         // A late-starting task can run during stack unwinding after another
         // worker failed. Keep its assigned budget alive until the task exits.
-        auto scan = [this, slots, speciesID, &progInd, &seqBatch](size_t i) {
+        auto scan = [this, slots, workerCount, speciesID, &progInd, &seqBatch](size_t i) {
                 try {
-                        const size_t writers = slots / cudaWorkers + (i / numDevices < slots % cudaWorkers);
+                        const size_t writers = slots / workerCount + (i / numDevices < slots % workerCount);
                         scanThreadCUBLAS(i % numDevices, writers, speciesID, progInd, seqBatch);
                 } catch (...) {
                         // Signal peers here, even if the caller is waiting on a different future.
@@ -1279,8 +1310,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
                 if (const char* value = getenv("BLAMM_CUDA_WORKERS")) {
-                        if (!parseSize(value, cudaWorkers) || cudaWorkers == 0 ||
-                            cudaWorkers > size_t(numThreadsPerDevice))
+                        if (!parseSize(value, requestedCudaWorkers) || requestedCudaWorkers == 0 ||
+                            requestedCudaWorkers > size_t(numThreadsPerDevice))
                                 throw runtime_error("BLAMM_CUDA_WORKERS must be between 1 and " +
                                                     to_string(numThreadsPerDevice) + " per GPU");
                 }
@@ -1301,7 +1332,6 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                  fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
                 }
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;
-                cout << "Using " << cudaWorkers << " scan worker(s) per GPU device" << endl;
 #else
                 throw runtime_error("CUDA support not enabled. "
                                     "Please recompile with CUDA support enabled.");

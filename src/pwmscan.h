@@ -149,7 +149,7 @@ private:
         std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
         enum class CudaFilter { Scores, FP16, FP16Loss, INT8Loss };
         CudaFilter cudaFilter = CudaFilter::Scores;
-        size_t cudaWorkers = 1;         // independent scan workers per device
+        size_t requestedCudaWorkers = 0; // zero selects automatically per group
         int numThreadsPerDevice;        // number of threads per device
 #endif
         bool cudaFastCount = true;      // skip unused scores for theoretical counts
@@ -254,6 +254,8 @@ private:
                           FastaBatch& seqBatch);
 
 #ifdef HAVE_CUDA
+        size_t automaticCudaWorkers(size_t speciesID) const;
+
         /**
          * Thread function that does the actual scanning (CUBLAS algorithm)
          * @param devID Device ID
