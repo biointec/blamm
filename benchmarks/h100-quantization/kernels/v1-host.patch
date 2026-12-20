@@ -1,0 +1,11 @@
+--- a/src/pwmscan.cpp
++++ b/src/pwmscan.cpp
+@@ -698,7 +698,7 @@
+         FP16Inputs inputs;
+         Quant q;
+         const string trial = getenv("TRIAL") ? getenv("TRIAL") : "";
+-        const bool quant = trial.find("half")==0 || trial.find("u8")==0 || trial.find("e4m3")==0;
++        const bool quant = trial.find("u8")==0 || trial.find("e4m3")==0;
+         long long candidates=0;
+         if (quant) {
+                 if (!fp16 || !cudaFastCount || groupCounts.empty() || pvalueTables.empty() ||

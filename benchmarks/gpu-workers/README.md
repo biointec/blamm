@@ -28,6 +28,8 @@ Each row shows one run per precision with three workers and the count shortcut. 
 
 On the H100, commit `98ccc08` counted hg38 2.52× faster with FP16 and 1.69× faster with fused FP32 than the respective stock runs above. FP16 was 2.15× as fast as fused FP32. The H100 verification used `-t 6` and local storage in `/tmp`. The TSV also records chromosome 1 runs with each optimization enabled separately.
 
+A [follow-up H100 experiment](../h100-quantization/README.md) measured 33.94 s for hg38 counting with unsigned INT8 and Hopper warp-group instructions. The custom FP16 loss kernel took 39.42 s.
+
 ## What changed
 
 One worker takes a block from the synchronized FASTA reader, submits GPU work, copies candidates back and checks them on the CPU. With only one worker, the GPU sits idle during those CPU checks. In a stock A100 Nsight Systems trace of chromosome 1 FP16 counting, kernels took 4.12 s, transfers took 0.044 s, and gaps between result copies and the next counter reset took 8.29 s. A separate CPU timer attributed 8.43 s to candidate extraction. Time inside a blocking CUDA copy includes waiting for kernels.

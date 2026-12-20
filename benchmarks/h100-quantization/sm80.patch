@@ -1,0 +1,12 @@
+--- a/src/cuda/fused.cu
++++ b/src/cuda/fused.cu
+@@ -35,7 +35,7 @@
+ using TensorKernel = typename cutlass::gemm::kernel::DefaultGemm<
+     cutlass::half_t, RowMajor, 8, cutlass::half_t, RowMajor, 8, float, RowMajor, float,
+-    cutlass::arch::OpClassTensorOp, cutlass::arch::Sm75,
++    cutlass::arch::OpClassTensorOp, cutlass::arch::Sm80,
+     cutlass::gemm::GemmShape<128, 128, 32>, cutlass::gemm::GemmShape<64, 64, 32>,
+-    cutlass::gemm::GemmShape<16, 8, 8>,
++    cutlass::gemm::GemmShape<16, 8, 16>,
+     cutlass::epilogue::thread::LinearCombination<float, 4, float, float>, Swizzle, 2, true,
+     cutlass::arch::OpMultiplyAdd, cutlass::gemm::SharedMemoryClearOption::kNone>::GemmKernel;
