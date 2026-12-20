@@ -416,6 +416,10 @@ void PWMScan::writeOccToDisk(const vector<MotifOccurrence>& occurrences)
                         lock_guard<mutex> lock(myMutex);
                         totMatches += rows;
                         writeOutput(data);
+                        if (outputFailed && cudaMode) {
+                                cudaCancelled = true;
+                                return;
+                        }
                         data.clear();
                         rows = 0;
                 }
@@ -501,6 +505,16 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         const Motif& m = motifContainer[motifIdx];
                         if (m.size() > sm.getRemainingSeqLen(i, offset))
                                 continue;
+
+                        // Theoretical filtering decides acceptance solely from the
+                        // loss. Counts need neither coordinates nor a reported score.
+                        if (cudaFastCount && !results.counts.empty() && !pvalueTables.empty()
+                            && pvalueTables[motifIdx].filters()) {
+                                const auto& table = pvalueTables[motifIdx];
+                                if (table.accepts(table.loss(sm.getWindow(i, offset))))
+                                        ++results.counts[motifIdx];
+                                continue;
+                        }
 
                         SeqPos seqPos = sm.getSeqPos(i, offset);
                         const char* window = sm.getWindow(i, offset);
@@ -668,7 +682,7 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
 }
 
 #ifdef HAVE_CUDA
-void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
+void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                                ProgressIndicator& progInd, FastaBatch& seqBatch)
 {
         const size_t overlap = motifContainer.getMaxMotifLen() - 1;
@@ -744,27 +758,41 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         // A writer owns its batch until its future completes. Recycle the
         // buffers in order and apply backpressure when all slots are busy.
-        const size_t writers = min(4, numThreadsPerDevice);
         vector<vector<MotifOccurrence>> pending(writers);
         vector<future<void>> tasks(writers);
         size_t next = 0;
+        const auto writeBatch = [this](const vector<MotifOccurrence>& batch) {
+                try {
+                        if (!cudaCancelled)
+                                writeOccToDisk(batch);
+                } catch (...) {
+                        cudaCancelled = true;
+                        throw;
+                }
+        };
         const function<void()> flush = [&]() {
                 if (occurrences.empty())
                         return;
+                if (!writers) {
+                        writeBatch(occurrences);
+                        occurrences.clear();
+                        return;
+                }
                 if (tasks[next].valid())
                         tasks[next].get();
                 occurrences.swap(pending[next]);
                 occurrences.clear();
-                tasks[next] = async(launch::async, &PWMScan::writeOccToDisk,
-                                    this, cref(pending[next]));
+                tasks[next] = async(launch::async, writeBatch, cref(pending[next]));
                 next = (next + 1) % writers;
         };
 
         // Batch independent offsets to amortize kernel launches and count
         // readbacks. The packed (offset, motif, row) index must fit in an int.
         size_t batch = fused ? min(128, numeric_limits<int>::max() / matrixSize) : 1;
-        while (fp16 ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
-                    : sm.getNextSeqMatrix(seqBatch)) {
+        while (!cudaCancelled && (fp16 ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
+                                       : sm.getNextSeqMatrix(seqBatch))) {
+                if (cudaCancelled)
+                        break;
 #ifdef HAVE_FUSED_CUDA
                 if (fp16)
                         inputs.upload(sm.block.data(), sm.block.size());
@@ -774,6 +802,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                                              cudaMemcpyHostToDevice), "cudaMemcpy sequence");
 
                 for (size_t offset = 0; offset < w;) {
+                        if (cudaCancelled)
+                                break;
                         size_t steps = min(batch, w - offset);
                         if (!fp16)
                                 for (size_t i = 0; i < matrixTiles.size(); i++)
@@ -831,10 +861,12 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
                         checkCuda(cudaMemset(d_nOcc, 0, sizeof(int)), "cudaMemset occurrence count");
                 }
 
-                progInd.printMessage(seqBatch.getProgressPerc());
+                if (!cudaCancelled)
+                        progInd.printMessage(seqBatch.getProgressPerc());
         }
 
-        flush();
+        if (!cudaCancelled)
+                flush();
         for (auto& task : tasks)
                 if (task.valid())
                         task.get();
@@ -846,32 +878,48 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 void PWMScan::scanPWMCUBLAS(size_t speciesID,
                             FastaBatch& seqBatch)
 {
-        // start one thread per GPU device
+        // Each worker owns its CUDA buffers and takes blocks from the shared
+        // input queue. Futures also join launched workers if a launch fails.
         ProgressIndicator progInd;
-        vector<thread> workerThreads(numDevices);
-        vector<exception_ptr> errors(numDevices);
-        for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread([&, i]() {
-                        try {
-                                scanThreadCUBLAS(i, speciesID, progInd, seqBatch);
-                        } catch (...) {
-                                errors[i] = current_exception();
-                        }
-                });
-
-        // wait for worker threads to finish
-        for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
-        for (size_t i = 0; i < errors.size(); ++i) {
-                if (!errors[i])
-                        continue;
+        vector<future<void>> workers(numDevices * cudaWorkers);
+        // Reserve one host thread per scan worker. Distribute the remaining
+        // writer slots evenly, retaining the four-slot cap per worker.
+        const size_t slots = groupCounts.empty() ?
+                min(4 * cudaWorkers, numThreadsPerDevice - cudaWorkers) : 0;
+        cout << "Using " << slots << " output writer slot(s) per GPU device\n";
+        if (cudaFastCount && !groupCounts.empty() &&
+            any_of(pvalueTables.begin(), pvalueTables.end(), [](const PvalueTable& t) { return t.filters(); }))
+                cout << "Using fast counting for theoretical p-value thresholds\n";
+        // A late-starting task can run during stack unwinding after another
+        // worker failed. Keep its assigned budget alive until the task exits.
+        auto scan = [this, slots, speciesID, &progInd, &seqBatch](size_t i) {
                 try {
-                        rethrow_exception(errors[i]);
+                        const size_t writers = slots / cudaWorkers + (i / numDevices < slots % cudaWorkers);
+                        scanThreadCUBLAS(i % numDevices, writers, speciesID, progInd, seqBatch);
+                } catch (...) {
+                        // Signal peers here, even if the caller is waiting on a different future.
+                        cudaCancelled = true;
+                        throw;
+                }
+        };
+        try {
+                for (size_t i = 0; i < workers.size() && !cudaCancelled; ++i)
+                        workers[i] = async(launch::async, scan, i);
+        } catch (...) {
+                cudaCancelled = true;
+                throw;
+        }
+
+        for (size_t i = 0; i < workers.size() && workers[i].valid(); ++i) {
+                try {
+                        workers[i].get();
                 } catch (const exception& e) {
-                        throw runtime_error("GPU " + to_string(i) + ": " + e.what());
+                        throw runtime_error("GPU " + to_string(i % numDevices) + ": " + e.what());
                 }
         }
 
-        progInd.finalize();
+        if (!cudaCancelled)
+                progInd.finalize();
 }
 #endif
 
@@ -1142,7 +1190,19 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 }
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
+                if (const char* value = getenv("BLAMM_CUDA_WORKERS")) {
+                        if (!parseSize(value, cudaWorkers) || cudaWorkers == 0 ||
+                            cudaWorkers > size_t(numThreadsPerDevice))
+                                throw runtime_error("BLAMM_CUDA_WORKERS must be between 1 and " +
+                                                    to_string(numThreadsPerDevice) + " per GPU");
+                }
+                if (const char* value = getenv("BLAMM_CUDA_FAST_COUNT")) {
+                        if (string(value) != "0" && string(value) != "1")
+                                throw runtime_error("BLAMM_CUDA_FAST_COUNT must be 0 or 1");
+                        cudaFastCount = string(value) == "1";
+                }
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;
+                cout << "Using " << cudaWorkers << " scan worker(s) per GPU device" << endl;
 #else
                 throw runtime_error("CUDA support not enabled. "
                                     "Please recompile with CUDA support enabled.");

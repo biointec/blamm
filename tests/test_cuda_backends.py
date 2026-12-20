@@ -17,6 +17,15 @@ BINARY = pathlib.Path(sys.argv.pop(1)).resolve()
 FUSED = "--without-fused" not in sys.argv
 if not FUSED:
     sys.argv.remove("--without-fused")
+os.environ.pop("BLAMM_CUDA_WORKERS", None)
+os.environ.pop("BLAMM_CUDA_FAST_COUNT", None)
+
+
+def single_gpu(test):
+    # Select the first GPU inside the scheduler's allocation. Worker counts
+    # are per device, whereas -t is shared by all visible devices.
+    first = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    return patch.dict(os.environ, CUDA_VISIBLE_DEVICES=first)(test)
 
 
 class CudaBackendsTest(unittest.TestCase):
@@ -108,29 +117,94 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertEqual(len(names), 131)
                     self.assertEqual(len(rows), len(names))
 
+    @single_gpu
+    def test_multiple_workers_and_fast_counts(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+        # Leave empirical cutoffs for some motifs and use theoretical ones for the rest.
+        self.run_blamm("auto", "hist", "-e", "-b", "3", "-t", "1",
+                       "motifs.jaspar", "sequences.mf")
+        histograms = sorted(self.root.glob("hist*.dat"))
+        self.assertGreater(len(histograms), 1)
+        for path in histograms[::2]:
+            path.unlink()
+        for backend in (["cublas", "fused", "fp16"] if FUSED else ["cublas"]):
+            for flags in [("-pt", "0.01", "--no-histograms"), ("-pt", "0.01"), ("-rt", "0")]:
+                with self.subTest(backend=backend, flags=flags):
+                    args = ("scan", "-c", "-rc", "-t", "6", "--count", *flags,
+                            "motifs.jaspar", "sequences.mf")
+                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="1", BLAMM_CUDA_FAST_COUNT="0"):
+                        baseline = self.run_blamm(backend, *args)
+                    self.assertNotIn("Using fast counting", baseline.stdout)
+                    expected = (self.root / "counts.tsv").read_bytes()
+                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="3"):
+                        result = self.run_blamm(backend, *args)
+                    self.assertEqual("Using fast counting" in result.stdout, "-pt" in flags)
+                    self.assertIn("3 scan worker(s)", result.stdout)
+                    self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+    @single_gpu
+    def test_invalid_worker_options(self):
+        for name, value in [("BLAMM_CUDA_WORKERS", "0"), ("BLAMM_CUDA_WORKERS", "-1"),
+                            ("BLAMM_CUDA_WORKERS", "3"), ("BLAMM_CUDA_FAST_COUNT", "2")]:
+            with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                result = self.scan("auto", "-rt", "1", success=False)
+                self.assertIn(name, result.stderr)
+
+    @single_gpu
     def test_dense_output_reuses_writer_buffers(self):
-        # Fill all four writer slots, reuse them, then flush a partial batch.
+        # Cover buffer reuse, inline writes and an uneven writer allocation.
         sequence = "ACGT" * 45001
         (self.root / "dense.fa").write_text(">dense\n" + sequence + "\n")
         (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
         (self.root / "settings.cfg").write_text("MATRIX_S_W 250\nMATRIX_S_H_GPU 256\n")
-        self.run_blamm("auto", "scan", "-c", "-rc", "-t", "4", "-rt", "0",
-                       "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
-        seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
-        with gzip.open(self.root / "dense.bed.gz", "rt") as output:
-            for line in output:
-                seq, start, end, motif, score, strand = line.rstrip().split("\t")
-                self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
-                seen[strand][int(start)] += 1
-        for counts in seen.values():
-            self.assertEqual(counts.count(1), len(sequence))
+        for workers, threads, slots in [(1, 8, 4), (3, 3, 0), (3, 5, 2)]:
+            with self.subTest(workers=workers, threads=threads), patch.dict(
+                os.environ, BLAMM_CUDA_WORKERS=str(workers)
+            ):
+                result = self.run_blamm("auto", "scan", "-c", "-rc", "-t", str(threads), "-rt", "0",
+                                        "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
+                self.assertIn(f"Using {slots} output writer slot(s)", result.stdout)
+                seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
+                with gzip.open(self.root / "dense.bed.gz", "rt") as output:
+                    for line in output:
+                        seq, start, end, motif, score, strand = line.rstrip().split("\t")
+                        self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
+                        seen[strand][int(start)] += 1
+                for counts in seen.values():
+                    self.assertEqual(counts.count(1), len(sequence))
+
+    def prepare_failure_scan(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 125\nMATRIX_S_H_GPU 256\n")
+        (self.root / "dense.fa").write_text(">dense\n" + "ACGT" * 450000 + "\n")
+        (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
 
     @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
+    @single_gpu
     def test_failed_gemm_aborts_scan(self):
-        with patch.dict(os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"]):
-            result = self.scan("cublas", "-rt", "0", success=False)
-        self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
-        self.assertNotIn("Wrote ", result.stdout)
+        self.prepare_failure_scan()
+        for workers in ("1", "2"):
+            with self.subTest(workers=workers), patch.dict(
+                os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"],
+                BLAMM_CUDA_WORKERS=workers,
+            ):
+                result = self.run_blamm("cublas", "scan", "-c", "-t", "6", "-rt", "0",
+                                        "-o", "failed.bed", "one.jaspar", "dense.fa", success=False)
+                self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
+                self.assertNotIn("Wrote ", result.stdout)
+                # Without cancellation the surviving worker writes 1,768,000 rows.
+                self.assertLess((self.root / "failed.bed").stat().st_size, 10_000_000)
+
+    @unittest.skipUnless(pathlib.Path("/dev/full").exists(), "requires /dev/full")
+    @single_gpu
+    def test_failed_gpu_output_aborts_scan(self):
+        self.prepare_failure_scan()
+        for threads in (3, 6):
+            with self.subTest(threads=threads), patch.dict(os.environ, BLAMM_CUDA_WORKERS="3"):
+                result = self.run_blamm("auto", "scan", "-c", "-t", str(threads), "-rt", "0",
+                                        "-o", "/dev/full", "one.jaspar", "dense.fa", success=False)
+                self.assertIn("Cannot write output file", result.stderr)
+                self.assertNotIn("Wrote ", result.stdout)
+                self.assertNotIn("100%", result.stdout)
 
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")

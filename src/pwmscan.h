@@ -22,6 +22,7 @@
 #define PWMSCAN_H
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -146,6 +147,9 @@ private:
         int numDevices;                 // number of CUDA devices
         std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
         bool fp16 = false;              // opt-in Tensor Core candidate filter
+        size_t cudaWorkers = 1;         // independent scan workers per device
+        bool cudaFastCount = true;      // skip unused scores for theoretical counts
+        std::atomic<bool> cudaCancelled{false}; // a failed scan aborts the entire command
         int numThreadsPerDevice;        // number of threads per device
 
         /**
@@ -247,11 +251,12 @@ private:
         /**
          * Thread function that does the actual scanning (CUBLAS algorithm)
          * @param devID Device ID
+         * @param writers Number of asynchronous output slots for this worker
          * @param speciesID Species identifier
          * @param progInd Progress indicator
          * @param seqBatch Fasta sequence batch
          */
-        void scanThreadCUBLAS(int devID, size_t speciesID,
+        void scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                               ProgressIndicator& progInd,
                               FastaBatch& seqBatch);
 
