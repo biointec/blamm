@@ -633,6 +633,8 @@ public:
         float cutoff() const;
         double loss(const char* window) const;
         bool accepts(double loss) const;
+        // Write four conservative loss fractions per position for GPU filtering.
+        void normalizedLosses(double* dest) const;
         unsigned int index(double loss) const;
         double probability(unsigned int index) const { return cumulative[index]; }
 };

@@ -58,6 +58,7 @@ extern cudaError_t kernel_wrapper(float *R, int m, int n, float *threshold,
                                   int* occIdx, float* occScore, int *nOcc);
 #ifdef HAVE_FUSED_CUDA
         #include "cuda/fused.h"
+        #include "cuda/loss.h"
 #endif
 #endif
 
@@ -520,7 +521,7 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         const char* window = sm.getWindow(i, offset);
                         if (maxScoreOnly) {
                                 thisScore = m.getThreshold();
-                        } else if (fp16) {
+                        } else if (!occScore) {
                                 // FP16 only selected this window. Reproduce the FP32
                                 // dot product before checking ties and reporting scores.
                                 thisScore = m.scoreWindow(window);
@@ -681,6 +682,46 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
         progInd.finalize();
 }
 
+#ifdef HAVE_FUSED_CUDA
+// Select one filter for the entire scan before opening any output files.
+// FP16 has a general score kernel. INT8 only implements loss filtering.
+void PWMScan::selectLossFilter(const vector<vector<Cutoff>>& cutoffs)
+{
+        const bool integer = cudaFilter == CudaFilter::INT8Loss;
+        if (simpleMode || outputFormat != OutputFormat::Counts || !cudaFastCount || cutoffs.empty()) {
+                if (integer)
+                        throw runtime_error("INT8 requires GPU --count with 0 < -pt < 1 and fast counting enabled.");
+                return;
+        }
+        for (const auto& group : cutoffs) {
+                if (any_of(group.begin(), group.end(), [](const Cutoff& c) { return c.empirical; })) {
+                        if (integer)
+                                throw runtime_error("INT8 requires theoretical cutoffs for every motif. "
+                                                    "Use --no-histograms to ignore empirical cutoffs.");
+                        return;
+                }
+        }
+        if (motifContainer.getMaxMotifLen() > LossInputs::maxLength ||
+            settings.matrix_S_h_gpu % LossInputs::rowBlock != 0) {
+                if (integer)
+                        throw runtime_error("INT8 requires motifs up to 128 bases and MATRIX_S_H_GPU "
+                                            "a multiple of 128.");
+                return;
+        }
+        if (integer)
+                return; // Already checked the requested backend on every device.
+
+        for (int device = 0; device < numDevices; ++device) {
+                if (initializeLossFilter(device) != cudaSuccess) {
+                        cudaGetLastError(); // An optional probe must not poison the FP16 fallback.
+                        return;
+                }
+        }
+        cudaFilter = CudaFilter::FP16Loss;
+        cout << "Using FP16 loss filter" << endl;
+}
+#endif
+
 #ifdef HAVE_CUDA
 void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                                ProgressIndicator& progInd, FastaBatch& seqBatch)
@@ -689,6 +730,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
         const size_t w = settings.matrix_S_w;
         const size_t h = settings.matrix_S_h_gpu;
         const bool fused = fusedDevices[devID];
+        const bool packed = cudaFilter != CudaFilter::Scores;
+        const bool useLoss = cudaFilter == CudaFilter::FP16Loss || cudaFilter == CudaFilter::INT8Loss;
 
         checkCuda(cudaSetDevice(devID), "cudaSetDevice");
         CudaResources resources;
@@ -699,11 +742,20 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
         float *d_P = nullptr, *d_S = nullptr;
 #ifdef HAVE_FUSED_CUDA
         FP16Inputs inputs;
-        if (fp16)
+        LossInputs lossInputs;
+        if (useLoss) {
+                vector<double> normalized(P.nRows() * P.nCols(), 0.0);
+                for (size_t j = 0; j < P.nCols(); ++j)
+                        pvalueTables[motifContainer.getMotifIDAtCol(j)].normalizedLosses(
+                                normalized.data() + j * P.nRows());
+                lossInputs.prepare(resources, normalized.data(), P.nCols(), P.nRows(), h, w,
+                                   cudaFilter == CudaFilter::INT8Loss);
+        } else if (packed) {
                 inputs.prepare(resources, P.getData(), P.nRows(), P.nCols(), h, w);
+        }
 #endif
         const size_t sequenceSize = 4 * (w + overlap) * h;
-        if (!fp16) {
+        if (!packed) {
                 const size_t patternSize = P.nRows() * P.nCols();
                 d_P = resources.allocate<float>(patternSize, "cudaMalloc motifs");
                 checkCuda(cudaMemcpy(d_P, P.getData(), patternSize * sizeof(float), cudaMemcpyHostToDevice),
@@ -714,24 +766,22 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
         // The occurrence buffer holds two full score matrices.
         const int matrixSize = h * P.nCols();
         const int capacity = 2 * matrixSize;
-        float* d_R = resources.allocate<float>(matrixSize, "cudaMalloc score matrix");
-
-        vector<float> threshold(P.nCols());
-        for (size_t i = 0; i < P.nCols(); i++) {
-                size_t motifID = motifContainer.getMotifIDAtCol(i);
-                const Motif& m = motifContainer[motifID];
-                threshold[i] = getMatrixThreshold(m);
+        float *d_R = nullptr, *d_threshold = nullptr;
+        if (!useLoss) {
+                d_R = resources.allocate<float>(matrixSize, "cudaMalloc score matrix");
+                vector<float> threshold(P.nCols());
+                for (size_t i = 0; i < P.nCols(); ++i)
+                        threshold[i] = getMatrixThreshold(motifContainer[motifContainer.getMotifIDAtCol(i)]);
+                d_threshold = resources.allocate<float>(P.nCols(), "cudaMalloc thresholds");
+                checkCuda(cudaMemcpy(d_threshold, threshold.data(), P.nCols() * sizeof(float), cudaMemcpyHostToDevice),
+                          "cudaMemcpy thresholds");
         }
-
-        float* d_threshold = resources.allocate<float>(P.nCols(), "cudaMalloc thresholds");
-        checkCuda(cudaMemcpy(d_threshold, threshold.data(), P.nCols() * sizeof(float), cudaMemcpyHostToDevice),
-                  "cudaMemcpy thresholds");
 
         ScanResults results(groupCounts.size());
         auto& occurrences = results.hits;
-        unique_ptr<float[]> occScore(fp16 ? nullptr : new float[capacity]);
+        unique_ptr<float[]> occScore(packed ? nullptr : new float[capacity]);
         unique_ptr<int[]> occIdx(new int[capacity]);
-        float* d_occScore = fp16 ? nullptr : resources.allocate<float>(capacity, "cudaMalloc scores");
+        float* d_occScore = packed ? nullptr : resources.allocate<float>(capacity, "cudaMalloc scores");
         int* d_occIdx = resources.allocate<int>(capacity, "cudaMalloc indices");
         int* d_nOcc = resources.allocate<int>(1, "cudaMalloc occurrence count");
         int nOcc = 0;
@@ -750,8 +800,8 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                 p.LDC[i] = h;
                 p.alpha[i] = 1.0f;
                 p.beta[i] = 0.0f;
-                if (!fp16) p.B_array[i] = d_P + matrixTiles[i].colStart*p.LDB[i];
-                p.C_array[i] = d_R + matrixTiles[i].colStart*p.LDC[i];
+                if (!packed) p.B_array[i] = d_P + matrixTiles[i].colStart*p.LDB[i];
+                if (!useLoss) p.C_array[i] = d_R + matrixTiles[i].colStart*p.LDC[i];
         }
 
         map<int, int> offset_v;
@@ -789,12 +839,14 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
         // Batch independent offsets to amortize kernel launches and count
         // readbacks. The packed (offset, motif, row) index must fit in an int.
         size_t batch = fused ? min(128, numeric_limits<int>::max() / matrixSize) : 1;
-        while (!cudaCancelled && (fp16 ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
+        while (!cudaCancelled && (packed ? seqBatch.getNextOverlappingBlock(sm.block, h * w, overlap)
                                        : sm.getNextSeqMatrix(seqBatch))) {
                 if (cudaCancelled)
                         break;
 #ifdef HAVE_FUSED_CUDA
-                if (fp16)
+                if (useLoss)
+                        lossInputs.upload(sm.block.data(), sm.block.size());
+                else if (packed)
                         inputs.upload(sm.block.data(), sm.block.size());
                 else
 #endif
@@ -805,21 +857,27 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                         if (cudaCancelled)
                                 break;
                         size_t steps = min(batch, w - offset);
-                        if (!fp16)
+                        if (!packed)
                                 for (size_t i = 0; i < matrixTiles.size(); i++)
                                         p.A_array[i] = d_S + 4*offset*p.LDA[i];
 
 #ifdef HAVE_FUSED_CUDA
                         if (fused) {
                                 for (size_t i = 0; i < matrixTiles.size(); i++) {
-                                        cudaError_t status = fp16 ? inputs.filter(
+                                        if (useLoss) {
+                                                auto status = lossInputs.filter(offset, steps, matrixTiles[i].colStart,
+                                                        p.n[i], p.k[i], d_occIdx, d_nOcc, capacity);
+                                                checkCuda(status, "CUDA loss filter");
+                                                continue;
+                                        }
+                                        cudaError_t status = packed ? inputs.filter(
                                                 offset, steps, matrixTiles[i].colStart, p.n[i], p.k[i],
                                                 d_R, d_threshold, d_occIdx, d_nOcc, capacity)
                                             : fusedFP32GemmFilter(
                                                 p.A_array[i], p.B_array[i], h, p.n[i], p.k[i], p.LDB[i],
                                                 matrixTiles[i].colStart, d_R, d_threshold,
                                                 d_occIdx, d_occScore, d_nOcc, capacity, steps);
-                                        checkCuda(status, fp16 ? "Fused FP16 GEMM" : "Fused FP32 GEMM");
+                                        checkCuda(status, packed ? "Fused FP16 GEMM" : "Fused FP32 GEMM");
                                 }
                         } else
 #endif
@@ -848,7 +906,7 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                                 continue;
 
                         if (nOcc > 0) {
-                                if (!fp16)
+                                if (!packed)
                                         checkCuda(cudaMemcpy(occScore.get(), d_occScore, nOcc * sizeof(float),
                                                              cudaMemcpyDeviceToHost), "cudaMemcpy scores");
                                 checkCuda(cudaMemcpy(occIdx.get(), d_occIdx, nOcc * sizeof(int),
@@ -1161,17 +1219,20 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
 
                 const char* backendEnv = getenv("BLAMM_CUDA_BACKEND");
                 string backend = backendEnv ? backendEnv : "auto";
-                fp16 = backend == "fp16";
-                if (!fp16 && backend != "auto" && backend != "fused" && backend != "cublas")
-                        throw runtime_error("BLAMM_CUDA_BACKEND must be auto, fused, fp16, or cublas");
+                const bool fp16 = backend == "fp16", integer = backend == "int8";
+                if (!fp16 && !integer && backend != "auto" && backend != "fused" && backend != "cublas")
+                        throw runtime_error("BLAMM_CUDA_BACKEND must be auto, fused, fp16, int8, or cublas");
+                if (fp16) cudaFilter = CudaFilter::FP16;
+                if (integer) cudaFilter = CudaFilter::INT8Loss;
                 fusedDevices.assign(numDevices, false);
                 for (int device = 0; device < numDevices; device++) {
                         string unavailable = "not enabled in this build";
 #ifdef HAVE_FUSED_CUDA
                         if (backend != "cublas") {
                                 // The grid y dimension is limited to 65535 blocks.
-                                cudaError_t available = height <= 128 * 65535 ?
-                                        initializeFused(device, fp16) : cudaErrorInvalidValue;
+                                cudaError_t available = cudaErrorInvalidValue;
+                                if (height <= 128 * 65535)
+                                        available = integer ? initializeLossFilter(device) : initializeFused(device, fp16);
                                 fusedDevices[device] = available == cudaSuccess;
                                 if (available != cudaSuccess) {
                                         unavailable = cudaGetErrorString(available);
@@ -1179,6 +1240,9 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 }
                         }
 #endif
+                        if (integer && !fusedDevices[device])
+                                throw runtime_error("INT8 CUDA backend unavailable on GPU " + to_string(device) +
+                                                    " (requires an SM 80+ fused build and GPU): " + unavailable);
                         if (fp16 && !fusedDevices[device])
                                 throw runtime_error("Fused FP16 CUDA backend unavailable on GPU " +
                                                     to_string(device) + ": " + unavailable);
@@ -1186,7 +1250,8 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                                 throw runtime_error("Fused FP32 CUDA backend unavailable on GPU " +
                                                     to_string(device) + ": " + unavailable);
                         cout << "GPU " << device << ": "
-                             << (fp16 ? "fused FP16" : fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
+                             << (integer ? "INT8 loss" : fp16 ? "fused FP16" :
+                                 fusedDevices[device] ? "fused FP32" : "cuBLAS FP32") << endl;
                 }
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
@@ -1227,6 +1292,11 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
                 }
         }
+
+#ifdef HAVE_FUSED_CUDA
+        if (cudaFilter != CudaFilter::Scores)
+                selectLossFilter(cutoffs);
+#endif
 
         // C) scan the sequences
         ofstream ofsCutoff;

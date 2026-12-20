@@ -144,13 +144,16 @@ private:
         size_t numThreads;              // number of threads used
         bool revCompl;                  // scan both directions (fwd/bwd)
 
+#ifdef HAVE_CUDA
         int numDevices;                 // number of CUDA devices
         std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
-        bool fp16 = false;              // opt-in Tensor Core candidate filter
+        enum class CudaFilter { Scores, FP16, FP16Loss, INT8Loss };
+        CudaFilter cudaFilter = CudaFilter::Scores;
         size_t cudaWorkers = 1;         // independent scan workers per device
+        int numThreadsPerDevice;        // number of threads per device
+#endif
         bool cudaFastCount = true;      // skip unused scores for theoretical counts
         std::atomic<bool> cudaCancelled{false}; // a failed scan aborts the entire command
-        int numThreadsPerDevice;        // number of threads per device
 
         /**
          * Print module instructions
@@ -164,6 +167,9 @@ private:
         struct Cutoff { bool empirical; float score; };
         std::vector<Cutoff> histogramCutoffs(const Species& species, bool requirePrecomputed) const;
         void preparePvalues(const std::vector<Cutoff>& cutoffs);
+#ifdef HAVE_FUSED_CUDA
+        void selectLossFilter(const std::vector<std::vector<Cutoff>>& cutoffs);
+#endif
         void checkOutputPaths(const std::string& motifs, const std::string& sequences) const;
         void mergeCounts(const ScanResults& results);
         void writeCounts(const Species& species);

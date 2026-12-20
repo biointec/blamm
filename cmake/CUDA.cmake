@@ -43,6 +43,11 @@ if(NOT _blamm_cuda_mode STREQUAL "OFF")
                 message(FATAL_ERROR "No supported CUDA targets found; set CMAKE_CUDA_ARCHITECTURES explicitly")
             endif()
             list(APPEND _archs "${_ptx}-virtual")
+            # Retain the SM 80 instructions for newer GPUs that need PTX JIT.
+            # The oldest virtual target alone would compile out loss filtering.
+            if("80-real" IN_LIST _archs AND _ptx LESS 80)
+                list(APPEND _archs "80-virtual")
+            endif()
             set(CMAKE_CUDA_ARCHITECTURES "${_archs}" CACHE STRING "CUDA architectures" FORCE)
         endif()
         message(STATUS "CUDA enabled; architectures: ${CMAKE_CUDA_ARCHITECTURES}")
