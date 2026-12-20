@@ -502,6 +502,16 @@ void PWMScan::extractOccurrences2(int LDR, const map<int, int>& offset_v,
                         if (m.size() > sm.getRemainingSeqLen(i, offset))
                                 continue;
 
+                        // Theoretical filtering decides acceptance solely from the
+                        // loss. Counts need neither coordinates nor a reported score.
+                        if (cudaFastCount && !results.counts.empty() && !pvalueTables.empty()
+                            && pvalueTables[motifIdx].filters()) {
+                                const auto& table = pvalueTables[motifIdx];
+                                if (table.accepts(table.loss(sm.getWindow(i, offset))))
+                                        ++results.counts[motifIdx];
+                                continue;
+                        }
+
                         SeqPos seqPos = sm.getSeqPos(i, offset);
                         const char* window = sm.getWindow(i, offset);
                         if (maxScoreOnly) {
@@ -846,28 +856,22 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 void PWMScan::scanPWMCUBLAS(size_t speciesID,
                             FastaBatch& seqBatch)
 {
-        // start one thread per GPU device
+        // Each worker owns its CUDA buffers and takes blocks from the shared
+        // input queue. Futures also join launched workers if a launch fails.
         ProgressIndicator progInd;
-        vector<thread> workerThreads(numDevices);
-        vector<exception_ptr> errors(numDevices);
-        for (size_t i = 0; i < workerThreads.size(); i++)
-                workerThreads[i] = thread([&, i]() {
-                        try {
-                                scanThreadCUBLAS(i, speciesID, progInd, seqBatch);
-                        } catch (...) {
-                                errors[i] = current_exception();
-                        }
+        vector<future<void>> workers(numDevices * cudaWorkers);
+        for (size_t i = 0; i < workers.size(); ++i) {
+                const int device = i % numDevices;
+                workers[i] = async(launch::async, [&, device]() {
+                        scanThreadCUBLAS(device, speciesID, progInd, seqBatch);
                 });
+        }
 
-        // wait for worker threads to finish
-        for_each(workerThreads.begin(), workerThreads.end(), mem_fn(&thread::join));
-        for (size_t i = 0; i < errors.size(); ++i) {
-                if (!errors[i])
-                        continue;
+        for (size_t i = 0; i < workers.size(); ++i) {
                 try {
-                        rethrow_exception(errors[i]);
+                        workers[i].get();
                 } catch (const exception& e) {
-                        throw runtime_error("GPU " + to_string(i) + ": " + e.what());
+                        throw runtime_error("GPU " + to_string(i % numDevices) + ": " + e.what());
                 }
         }
 
@@ -1142,7 +1146,19 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                 }
 
                 numThreadsPerDevice = max<int>(numThreads / numDevices, 1);
+                if (const char* value = getenv("BLAMM_CUDA_WORKERS")) {
+                        if (!parseSize(value, cudaWorkers) || cudaWorkers == 0 ||
+                            cudaWorkers > size_t(numThreadsPerDevice))
+                                throw runtime_error("BLAMM_CUDA_WORKERS must be between 1 and " +
+                                                    to_string(numThreadsPerDevice) + " per GPU");
+                }
+                if (const char* value = getenv("BLAMM_CUDA_FAST_COUNT")) {
+                        if (string(value) != "0" && string(value) != "1")
+                                throw runtime_error("BLAMM_CUDA_FAST_COUNT must be 0 or 1");
+                        cudaFastCount = string(value) == "1";
+                }
                 cout << "Using " << numThreadsPerDevice << " CPU threads per GPU device" << endl;
+                cout << "Using " << cudaWorkers << " scan worker(s) per GPU device" << endl;
 #else
                 throw runtime_error("CUDA support not enabled. "
                                     "Please recompile with CUDA support enabled.");

@@ -108,6 +108,28 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertEqual(len(names), 131)
                     self.assertEqual(len(rows), len(names))
 
+    def test_multiple_workers_and_fast_counts(self):
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+        for backend in (["fused", "fp16"] if FUSED else ["cublas"]):
+            for flags in [("-pt", "0.01", "--no-histograms"), ("-pt", "0.01"), ("-rt", "0")]:
+                with self.subTest(backend=backend, flags=flags):
+                    args = ("scan", "-c", "-rc", "-t", "6", "--count", *flags,
+                            "motifs.jaspar", "sequences.mf")
+                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="1", BLAMM_CUDA_FAST_COUNT="0"):
+                        self.run_blamm(backend, *args)
+                    expected = (self.root / "counts.tsv").read_bytes()
+                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="3", BLAMM_CUDA_FAST_COUNT="1"):
+                        result = self.run_blamm(backend, *args)
+                    self.assertIn("3 scan worker(s)", result.stdout)
+                    self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+    def test_invalid_worker_options(self):
+        for name, value in [("BLAMM_CUDA_WORKERS", "0"), ("BLAMM_CUDA_WORKERS", "-1"),
+                            ("BLAMM_CUDA_WORKERS", "3"), ("BLAMM_CUDA_FAST_COUNT", "2")]:
+            with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                result = self.scan("auto", "-rt", "1", success=False)
+                self.assertIn(name, result.stderr)
+
     def test_dense_output_reuses_writer_buffers(self):
         # Fill all four writer slots, reuse them, then flush a partial batch.
         sequence = "ACGT" * 45001
@@ -127,10 +149,17 @@ class CudaBackendsTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
     def test_failed_gemm_aborts_scan(self):
-        with patch.dict(os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"]):
-            result = self.scan("cublas", "-rt", "0", success=False)
-        self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
-        self.assertNotIn("Wrote ", result.stdout)
+        for workers in ("1", "2"):
+            with self.subTest(workers=workers), patch.dict(
+                os.environ, LD_PRELOAD=os.environ["BLAMM_TEST_FAIL_SGEMM"],
+                BLAMM_CUDA_WORKERS=workers,
+            ):
+                # Several small blocks exercise concurrent failures on one device.
+                (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+                result = self.run_blamm("cublas", "scan", "-c", "-t", "6", "-rt", "0",
+                                        "motifs.jaspar", "sequences.mf", success=False)
+                self.assertRegex(result.stderr, r"GPU \d+: cublasSgemm failed")
+                self.assertNotIn("Wrote ", result.stdout)
 
     def test_selection_and_unavailable_backend(self):
         result = self.scan("auto", "-rt", "1")
