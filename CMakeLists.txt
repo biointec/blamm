@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BLAMM VERSION 1.1.0 DESCRIPTION "BLAS Accelerated Motif Matching" LANGUAGES C CXX)
+project(BLAMM VERSION 2.0.0 DESCRIPTION "BLAS Accelerated Motif Matching" LANGUAGES C CXX)
 
 include(GNUInstallDirs)
 include(CTest)

@@ -4,7 +4,9 @@
 
 BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32, FP16 and INT8 kernels.
 
-The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk. See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
+The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk.
+
+**Upgrading from 1.x?** BLAMM 2.0.0 writes GFF3 by default and replaces `MATRIX_S_H` with separate CPU and GPU settings. See the [migration notes](CHANGELOG.md#breaking-changes) before updating existing workflows.
 
 ## Build
 
