@@ -21,6 +21,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
 - Automatic selection of the fused FP32 backend on supported GPUs, with cuBLAS fallback.
 - Opt-in fused FP16 Tensor Core filtering with FP32 accumulation and rescoring. Set `BLAMM_CUDA_BACKEND=fp16` on a GPU with compute capability 7.5 or later.
+- Faster theoretical GPU counts using [FP16 and optional unsigned INT8 loss filters](README.md#gpu-loss-filters) on compute capability 8.0 and newer. The CPU verifies candidates with the original loss table.
 - CUDA builds targeting multiple GPU generations, with PTX for forward compatibility.
 - CTest integration for the existing tests and new CUDA backend checks.
 

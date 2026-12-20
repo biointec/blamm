@@ -2,7 +2,7 @@
 
 [![CPU tests](https://github.com/biointec/blamm/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/biointec/blamm/actions/workflows/ci.yml)
 
-BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32 and FP16 kernels.
+BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32, FP16 and INT8 kernels.
 
 The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk. See the [changelog](CHANGELOG.md) for what’s new in version 1.1.
 
@@ -57,9 +57,9 @@ cmake --build build-gpu --parallel
 
 `BLAMM_FUSED_CUDA` defaults to `AUTO`: fusion is enabled when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
 
-By default, GPU scans use fused FP32 on supported devices and fall back to cuBLAS. Set `BLAMM_CUDA_BACKEND` to `fused`, `cublas` or `fp16` to request a specific backend. An explicit request fails if any selected GPU cannot run that backend.
+By default, GPU scans use fused FP32 on supported devices and fall back to cuBLAS. Set `BLAMM_CUDA_BACKEND` to `fused`, `cublas`, `fp16` or [`int8` for theoretical counts](#gpu-loss-filters) to request a specific backend. An explicit request fails if any selected GPU cannot run that backend.
 
-The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. It rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. The CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
+The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. Its general score filter rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. When a score is needed, the CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
 
 GPU scans use one scan worker per device by default. Set `BLAMM_CUDA_WORKERS=3` to overlap GPU computation with CPU filtering. Each worker allocates its own CUDA buffers. See the [A100 and H100 benchmarks](benchmarks/gpu-workers/README.md) for timings and memory use.
 
@@ -232,6 +232,25 @@ blamm scan -rc -pt 1e-4 --count -o - motifs.jaspar sequences.mf
 The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `reverse` and `total`. Each group has one row per motif, including motifs with zero matches. Counts combine all sequences in the group. With `-rc`, a match on both strands at the same position counts twice. Without `-rc`, the reverse count is zero.
 
 The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
+
+#### GPU loss filters
+
+For theoretical counts on supported GPUs, `fp16` automatically uses a faster candidate filter. You can also request `int8` explicitly. For example, with three workers on one GPU, run
+
+```bash
+BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=fp16 blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
+BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=int8 blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
+```
+
+The GPU rounds each position's loss from the best score downward. FP16 uses FP32 accumulation and unsigned INT8 uses INT32 accumulation. Rounding can send extra candidates to the CPU. The CPU checks sequence boundaries and applies the original double-precision loss test to every valid candidate.
+
+Both loss filters require the following conditions.
+
+- A [fused CUDA build](#fused-gpu-backends) with a compatible SM 80 or newer kernel for every selected GPU.
+- `--count` with fast counting enabled and a theoretical `-pt` strictly between 0 and 1 for every motif and sequence group. Use `--no-histograms` if you intend to ignore saved empirical cutoffs.
+- Motifs up to 128 bases and `MATRIX_S_H_GPU` divisible by 128. The default height is 3072.
+
+When these conditions are unmet, `fp16` keeps using its general score filter on supported devices. An explicit `int8` request fails before opening output files. The GPU default remains FP32.
 
 ### Pipes and compressed output
 
