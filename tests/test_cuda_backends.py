@@ -141,22 +141,28 @@ class CudaBackendsTest(unittest.TestCase):
                 result = self.scan("auto", "-rt", "1", success=False)
                 self.assertIn(name, result.stderr)
 
+    @single_gpu
     def test_dense_output_reuses_writer_buffers(self):
-        # Fill all four writer slots, reuse them, then flush a partial batch.
+        # Cover buffer reuse, inline writes and an uneven writer allocation.
         sequence = "ACGT" * 45001
         (self.root / "dense.fa").write_text(">dense\n" + sequence + "\n")
         (self.root / "one.jaspar").write_text(">m\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n")
         (self.root / "settings.cfg").write_text("MATRIX_S_W 250\nMATRIX_S_H_GPU 256\n")
-        self.run_blamm("auto", "scan", "-c", "-rc", "-t", "4", "-rt", "0",
-                       "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
-        seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
-        with gzip.open(self.root / "dense.bed.gz", "rt") as output:
-            for line in output:
-                seq, start, end, motif, score, strand = line.rstrip().split("\t")
-                self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
-                seen[strand][int(start)] += 1
-        for counts in seen.values():
-            self.assertEqual(counts.count(1), len(sequence))
+        for workers, threads, slots in [(1, 8, 4), (3, 3, 0), (3, 5, 2)]:
+            with self.subTest(workers=workers, threads=threads), patch.dict(
+                os.environ, BLAMM_CUDA_WORKERS=str(workers)
+            ):
+                result = self.run_blamm("auto", "scan", "-c", "-rc", "-t", str(threads), "-rt", "0",
+                                        "-o", "dense.bed.gz", "one.jaspar", "dense.fa")
+                self.assertIn(f"Using {slots} output writer slot(s)", result.stdout)
+                seen = {"+": bytearray(len(sequence)), "-": bytearray(len(sequence))}
+                with gzip.open(self.root / "dense.bed.gz", "rt") as output:
+                    for line in output:
+                        seq, start, end, motif, score, strand = line.rstrip().split("\t")
+                        self.assertEqual((seq, int(end), motif, score), ("dense", int(start) + 1, "m", "0"))
+                        seen[strand][int(start)] += 1
+                for counts in seen.values():
+                    self.assertEqual(counts.count(1), len(sequence))
 
     @unittest.skipUnless(os.environ.get("BLAMM_TEST_FAIL_SGEMM"), "requires Linux cuBLAS test module")
     @single_gpu

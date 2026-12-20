@@ -251,11 +251,12 @@ private:
         /**
          * Thread function that does the actual scanning (CUBLAS algorithm)
          * @param devID Device ID
+         * @param writers Number of asynchronous output slots for this worker
          * @param speciesID Species identifier
          * @param progInd Progress indicator
          * @param seqBatch Fasta sequence batch
          */
-        void scanThreadCUBLAS(int devID, size_t speciesID,
+        void scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                               ProgressIndicator& progInd,
                               FastaBatch& seqBatch);
 

@@ -682,7 +682,7 @@ void PWMScan::scanPWMBLAS(size_t speciesID,
 }
 
 #ifdef HAVE_CUDA
-void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
+void PWMScan::scanThreadCUBLAS(int devID, size_t writers, size_t speciesID,
                                ProgressIndicator& progInd, FastaBatch& seqBatch)
 {
         const size_t overlap = motifContainer.getMaxMotifLen() - 1;
@@ -758,7 +758,6 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
 
         // A writer owns its batch until its future completes. Recycle the
         // buffers in order and apply backpressure when all slots are busy.
-        const size_t writers = min(4, numThreadsPerDevice);
         vector<vector<MotifOccurrence>> pending(writers);
         vector<future<void>> tasks(writers);
         size_t next = 0;
@@ -774,6 +773,11 @@ void PWMScan::scanThreadCUBLAS(int devID, size_t speciesID,
         const function<void()> flush = [&]() {
                 if (occurrences.empty())
                         return;
+                if (!writers) {
+                        writeBatch(occurrences);
+                        occurrences.clear();
+                        return;
+                }
                 if (tasks[next].valid())
                         tasks[next].get();
                 occurrences.swap(pending[next]);
@@ -878,9 +882,15 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
         // input queue. Futures also join launched workers if a launch fails.
         ProgressIndicator progInd;
         vector<future<void>> workers(numDevices * cudaWorkers);
-        auto scan = [&](int device) {
+        // Reserve one host thread per scan worker. Distribute the remaining
+        // writer slots evenly, retaining the four-slot cap per worker.
+        const size_t slots = groupCounts.empty() ?
+                min(4 * cudaWorkers, numThreadsPerDevice - cudaWorkers) : 0;
+        cout << "Using " << slots << " output writer slot(s) per GPU device\n";
+        auto scan = [&](size_t i) {
                 try {
-                        scanThreadCUBLAS(device, speciesID, progInd, seqBatch);
+                        const size_t writers = slots / cudaWorkers + (i / numDevices < slots % cudaWorkers);
+                        scanThreadCUBLAS(i % numDevices, writers, speciesID, progInd, seqBatch);
                 } catch (...) {
                         // Signal peers here, even if the caller is waiting on a different future.
                         cudaCancelled = true;
@@ -889,7 +899,7 @@ void PWMScan::scanPWMCUBLAS(size_t speciesID,
         };
         try {
                 for (size_t i = 0; i < workers.size() && !cudaCancelled; ++i)
-                        workers[i] = async(launch::async, scan, int(i % numDevices));
+                        workers[i] = async(launch::async, scan, i);
         } catch (...) {
                 cudaCancelled = true;
                 throw;
