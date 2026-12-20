@@ -69,3 +69,5 @@ endif()
 if(BUILD_TESTING)
     include(cmake/Tests.cmake)
 endif()
+
+include(cmake/BuildSummary.cmake)

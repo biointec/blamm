@@ -32,7 +32,8 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 - BLAMM now limits OpenBLAS and Intel oneMKL to one thread per call so `-t` controls CPU parallelism without shell configuration.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.
-- Added explicit build options for CPU-only, cuBLAS, and fused CUDA configurations. The fused backend requires CUTLASS 3.9.2, CUDA 11.4 or newer, and C++17 support.
+- Added explicit build options for CPU-only, cuBLAS, and fused CUDA configurations. Compatible CUDA builds automatically locate or download CUTLASS 3.9.2 and verify the download with SHA-256. Use `-DBLAMM_FETCH_CUTLASS=OFF` for offline builds.
+- CMake reports the build type, BLAS library, CUDA and CUTLASS versions, and available GPU filters.
 - Rewrote the README with current build instructions, a clearer scanning workflow, and updated dependency guidance.
 
 ### Fixed

@@ -25,7 +25,9 @@ cmake -S . -B build
 cmake --build build --parallel
 ```
 
-The executable is `build/blamm`. Builds default to Release, and CUDA support is detected automatically. To install into a chosen prefix:
+The executable is `build/blamm`. CMake defaults to Release and prints a summary of the CPU and GPU backends it enables. With a compatible CUDA toolkit, CMake automatically [sets up CUTLASS](#fused-gpu-backends) for the faster GPU filters. Scans use the CPU unless you pass `-c`.
+
+To install into a chosen prefix, run
 
 ```bash
 cmake --install build --prefix "$HOME/.local"
@@ -37,6 +39,9 @@ Common build options:
 | --- | --- |
 | `-DBLAMM_CUDA=OFF` | Build for CPUs only |
 | `-DBLAMM_CUDA=ON` | Require CUDA support |
+| `-DBLAMM_FUSED_CUDA=ON` | Require fused GPU kernels |
+| `-DBLAMM_FUSED_CUDA=OFF` | Use cuBLAS only for GPU scans |
+| `-DBLAMM_FETCH_CUTLASS=OFF` | Disable downloads and use only local or cached CUTLASS headers |
 | `-DBLA_VENDOR=OpenBLAS` | Select OpenBLAS explicitly |
 | `-DBLA_VENDOR=Intel10_64lp` | Select the LP64 oneMKL interface |
 | `-DBLAMM_USE_MKL_BATCH=ON` | Use oneMKL’s batched GEMM API (requires oneMKL headers and libraries) |
@@ -48,16 +53,11 @@ To run the CPU tests, install Python 3.8 or newer before configuring the build, 
 
 ### Fused GPU backends
 
-Fusion combines matrix multiplication and filtering in one GPU kernel. It requires CUDA 11.4 or newer, C++17 support in the host and CUDA compilers, and CUTLASS 3.9.2:
+Fusion combines matrix multiplication and filtering in one GPU kernel. With CUDA 11.4 or newer and C++17 support in both compilers, CMake looks for CUTLASS 3.9.2 in `third_party/cutlass`, system include paths and the build cache. If needed, it downloads the NVIDIA archive from GitHub, verifies its SHA-256 checksum and extracts the headers and license under `_deps` in the build directory.
 
-```bash
-git clone --branch v3.9.2 --depth 1 https://github.com/NVIDIA/cutlass.git third_party/cutlass
-cmake -S . -B build-gpu -DBLAMM_CUDA=ON -DBLAMM_FUSED_CUDA=ON \
-    -DCUTLASS_ROOT="$PWD/third_party/cutlass"
-cmake --build build-gpu --parallel
-```
+If CUTLASS is unavailable, the default `BLAMM_FUSED_CUDA=AUTO` keeps cuBLAS support. Use `-DBLAMM_FUSED_CUDA=ON` to fail configuration instead. CPU-only and cuBLAS-only builds skip the download.
 
-With the default `BLAMM_FUSED_CUDA=AUTO`, CMake enables fusion when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
+For an offline build, pass `-DBLAMM_FETCH_CUTLASS=OFF`. To select a specific local checkout, set `CUTLASS_ROOT` in the environment or pass `-DCUTLASS_ROOT=/path/to/cutlass`. An explicit root takes precedence and disables downloading.
 
 ### GPU defaults
 
