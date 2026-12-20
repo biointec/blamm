@@ -1,12 +1,12 @@
 # Reproducing the JASPAR CORE 2026 benchmarks
 
-The [main results](../README.md#cpu-and-gpu-performance) use BLAMM at [e62a09b](https://github.com/biointec/blamm/commit/e62a09b74c350a387bbdca10f10fb308571d1c1b). The [2018 collection results](2018.md) are archived separately. Changes in motif composition, software and output handling affect comparisons across the two experiments.
+For the [three-GPU count comparison](../README.md#counting-matches-without-writing-individual-hits), see [Reproduce the GPU counts](#reproduce-the-gpu-counts). The [per-hit comparison](../README.md#end-to-end-scans-with-per-hit-output) uses BLAMM at [e62a09b](https://github.com/biointec/blamm/commit/e62a09b74c350a387bbdca10f10fb308571d1c1b). The [2018 collection results](2018.md) are archived separately. Changes in motif composition, software and output handling affect comparisons across the two experiments.
 
 ## Workload
 
 We searched both strands with all 2,633 non-redundant [JASPAR CORE 2026](https://jaspar.elixir.no/downloads/) profiles at a nominal per-window p-value of 0.0001. This is the complete collection across taxa. Chromosome 1 is the first record of the [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle). The whole reference includes all 3,366 records, including alternative contigs. The two inputs contain 230,481,012 and 3,043,453,468 A/C/G/T bases respectively. We retained ambiguous bases and allowed overlapping matches.
 
-The host was an Intel Core i7-13700F with 16 cores and 24 logical CPUs, one GeForce RTX 4060 Ti (8 GB) and an SSD, running Ubuntu 24.04 under WSL2. The benchmark ran one scanner at a time. Each table entry measures a single invocation with warm or partially warm filesystem caches. Individual times can vary with CPU clocks, memory pressure and filesystem activity.
+For the per-hit comparison, the host was an Intel Core i7-13700F with 16 cores and 24 logical CPUs, one GeForce RTX 4060 Ti (8 GB) and an SSD, running Ubuntu 24.04 under WSL2. The benchmark ran one scanner at a time. Each table entry measures a single invocation with warm or partially warm filesystem caches. Individual times can vary with CPU clocks, memory pressure and filesystem activity.
 
 - Wall time comes from GNU time, from process start through exit. It includes reading FASTA, generating thresholds, scanning and writing uncompressed results to local storage. Downloads, input conversion, building the software, counting output rows and the final filesystem sync are outside the timer.
 - BLAMM used oneMKL 2025.3 with a single BLAS thread per worker, CUDA 13.0 and CUTLASS 3.9.2. No saved dictionary or histograms were present. Input composition estimation is included. Each run used 24 CPU threads or the single GPU with the default host thread budget.
@@ -30,6 +30,17 @@ The host was an Intel Core i7-13700F with 16 cores and 24 logical CPUs, one GeFo
 Peak host memory uses sampled PSS for FIMO, MOODS and LightMotif and RSS for BLAMM and yamtk. GB uses decimal units. Each count table is 85,584 bytes. The [measurements](results.tsv) include elapsed, user and system time, memory, output size and match counts for each run, plus the two earlier CPU runs used for the tuning comparison. In the TSV, `fused` means fused FP32, `fp16` means fused FP16 with rescoring, and a dash marks a field that does not apply.
 
 We counted output rows after each per-hit scan, excluding headers, then removed the per-hit files. For each reference the BLAMM threshold files agreed byte for byte. All hg38 BLAMM count tables agreed down to the individual motif and strand. This checks totals, leaving individual coordinates and scores unverified on the complete genome.
+
+### Earlier count-only results
+
+These [measurements](results.tsv) use the same revision (`e62a09b`) and desktop as the per-hit comparison. The GPU runs used one scan worker, before the introduction of the FP16 and INT8 loss filters.
+
+| BLAMM backend | hg38 count-only time | Speedup over default CPU in count-only mode |
+| --- | ---: | ---: |
+| CPU (oneMKL) | 1,139.31 s | 1.00× |
+| cuBLAS | 729.79 s | 1.56× |
+| Fused FP32 | 258.66 s | 4.40× |
+| Fused FP16 | 175.43 s | 6.49× |
 
 ## How to interpret the comparison
 
@@ -161,3 +172,58 @@ echo 'MATRIX_S_H_CPU 128' >settings.cfg
 ```
 
 Substitute the desired motif file and height. For the per-hit check, omit `--count`, use a GFF3 output name and compare files after sorting with `LC_ALL=C sort` to account for worker scheduling.
+
+## Reproduce the GPU counts
+
+The [count-only comparison](../README.md#counting-matches-without-writing-individual-hits) uses the FP16 score filter at `25ef908` as the baseline for each GPU. Both loss filters use `bd136a5`. Each command requests three workers and six CPU threads on one visible GPU. GNU time measures the whole process, including input and count output.
+
+| GPU | CUDA target | Measurements |
+| --- | ---: | --- |
+| GeForce RTX 4060 Ti | 89 | [Baseline and loss filters](rtx4060ti-loss-filters.tsv) on the desktop described [above](#workload) |
+| A100 SXM4 | 80 | [Baseline](a100-loss-filters/results.tsv) and [loss filters](a100-loss-filters/verification.tsv). Average the two `src` runs for each loss filter. |
+| H100 NVL | 90 | [Baseline](h100-loss-filters/README.md) and [loss filters](h100-loss-filters/verification.tsv). The timed builds included [candidate counters](h100-loss-filters/counters.patch). |
+
+Use Bash from a clone containing both revisions. Load oneMKL and CUDA, set `CUTLASS_ROOT` to an absolute path to CUTLASS 3.9.2, and put `core.jaspar` and `hg38.fa` in a clean data directory without saved dictionaries. The last section of [setup.sh](setup.sh) gives the download URLs and SHA-256 checksums. Set `data` and `arch` below for your system.
+
+The commands build uninstrumented binaries. For the H100 counter runs, see the [verification report](h100-loss-filters/verification.md#reproduction).
+
+```bash
+set -eo pipefail
+data=/path/to/data
+arch=89
+work=$(mktemp -d)
+echo "Results in $work"
+export OMP_PROC_BIND=FALSE OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export MKL_THREADING_LAYER=GNU OPENBLAS_NUM_THREADS=1
+export BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_FAST_COUNT=1
+
+for rev in 25ef908 bd136a5; do
+    mkdir "$work/$rev"
+    git archive "$rev" | tar -xf - -C "$work/$rev"
+    cmake -S "$work/$rev" -B "$work/$rev/build" -DCMAKE_BUILD_TYPE=Release \
+        -DBLA_VENDOR=Intel10_64_dyn -DBLAMM_USE_MKL_BATCH=ON \
+        -DBLAMM_CUDA=ON -DBLAMM_FUSED_CUDA=ON -DCUTLASS_ROOT="$CUTLASS_ROOT" \
+        -DCMAKE_CUDA_ARCHITECTURES="$arch"
+    cmake --build "$work/$rev/build" --target blamm --parallel 6
+done
+
+run_counts() (
+    dir="$work/$1-$2"
+    mkdir "$dir" && cd "$dir"
+    export BLAMM_CUDA_BACKEND="$2"
+    /usr/bin/time -f '%e %U %S %M' -o usage \
+        "$work/$1/build/blamm" scan -c -t 6 -rc -pt 1e-4 --count -o hits.tsv \
+        "$data/core.jaspar" "$data/hg38.fa" >log 2>&1
+    echo "$1 $2"
+    cat usage
+    sha256sum hits.tsv PWMthresholds.txt
+    cmp hits.tsv "$work/25ef908-fp16/hits.tsv"
+    cmp PWMthresholds.txt "$work/25ef908-fp16/PWMthresholds.txt"
+)
+
+run_counts 25ef908 fp16
+run_counts bd136a5 fp16
+run_counts bd136a5 int8
+```
+
+The expected total is 1,780,568,938 matches. The two `cmp` checks verify the complete per-motif strand counts and thresholds against the baseline. They do not compare individual hit coordinates.

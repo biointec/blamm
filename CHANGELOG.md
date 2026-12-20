@@ -1,17 +1,19 @@
 # Changelog
 
-## 1.1.0 — Unreleased
+## 2.0.0 — Unreleased
 
-Version 1.1 brings faster GPU scanning, a simpler build system, and improvements to input handling and scoring correctness.
+BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. When upgrading from 1.x, check your output parser, matrix height settings and build dependencies.
 
 ### Breaking changes
 
-- Replaced the shared matrix height with `MATRIX_S_H_CPU` (default 128) and `MATRIX_S_H_GPU` (default 3072). Set both keys to keep a custom height on both backends. BLAMM reads `settings.cfg` first and falls back to `settings.cnf` when absent.
+- Replaced `MATRIX_S_H` with `MATRIX_S_H_CPU` (default 128) and `MATRIX_S_H_GPU` (default 3072). Set both keys to keep a custom height on both backends. BLAMM reads `settings.cfg` first and falls back to `settings.cnf` when absent.
 - Replaced the custom match format with GFF3. Scans now write `occurrences.gff3` by default. Scripts reading the former `occurrences.txt` format should skip the GFF3 header, read the motif identifier from `Name` in column 9, and subtract 1 from the start to recover the previous coordinates. The end stays the same.
-- Building BLAMM now requires CMake 3.22 or newer.
+- Building BLAMM now requires CMake 3.22 or newer and zlib 1.2.9 or newer.
 
 ### Added
 
+- [Count-only scans](README.md#count-matches-per-motif) with `--count` report forward and reverse totals for every motif in each sequence group.
+- Multiple scan workers per GPU with `BLAMM_CUDA_WORKERS`. The default is one worker per device.
 - Workflow options to redirect or skip the scan threshold table, ignore saved histograms, select or disable settings files and suppress routine messages. See [Running in a workflow](README.md#running-in-a-workflow).
 - MEME DNA motif input for `scan` and `hist`. Use `--meme-background` to score matches and calculate probabilities using the frequencies in the motif file.
 - Direct FASTA and gzip-compressed FASTA input for `scan`, `dict` and `hist`. Scans compute missing dictionaries and theoretical score histograms in memory, so a single command can scan a genome.
@@ -21,6 +23,7 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
 - Automatic selection of the fused FP32 backend on supported GPUs, with cuBLAS fallback.
 - Opt-in fused FP16 Tensor Core filtering with FP32 accumulation and rescoring. Set `BLAMM_CUDA_BACKEND=fp16` on a GPU with compute capability 7.5 or later.
+- Faster theoretical GPU counts using [FP16 and optional unsigned INT8 loss filters](README.md#gpu-loss-filters) on compute capability 8.0 and newer. The CPU verifies candidates with the original loss table.
 - CUDA builds targeting multiple GPU generations, with PTX for forward compatibility.
 - CTest integration for the existing tests and new CUDA backend checks.
 
@@ -28,7 +31,6 @@ Version 1.1 brings faster GPU scanning, a simpler build system, and improvements
 
 - CPU scans reuse score storage across motif tiles and use SSE where available to skip groups of scores below the threshold.
 - BLAMM now limits OpenBLAS and Intel oneMKL to one thread per call so `-t` controls CPU parallelism without shell configuration.
-- Building BLAMM requires zlib 1.2.9 or newer.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.
 - Added explicit build options for CPU-only, cuBLAS, and fused CUDA configurations. The fused backend requires CUTLASS 3.9.2, CUDA 11.4 or newer, and C++17 support.

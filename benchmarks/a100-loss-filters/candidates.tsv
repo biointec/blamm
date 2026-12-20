@@ -1,0 +1,11 @@
+reference	backend	variant	candidates	wall_s	user_s	sys_s	rss_kib
+chr1	fp16	counters	148163673	4.46	9.69	0.55	319688
+chr1	fp16	diagnostic	136494655	NA	NA	NA	NA
+chr1	int8	counters	152296799	4.03	8.84	0.56	315620
+chr1	int8	diagnostic	140592487	NA	NA	NA	NA
+hg38	fp16	counters	1960016788	48.59	109.46	1.18	323304
+hg38	fp16	diagnostic	1806484529	46.50	100.07	1.21	320480
+hg38	fp16	prototype	1806484529	46.54	100.12	1.16	321952
+hg38	int8	counters	2012735707	43.25	98.94	1.18	318628
+hg38	int8	diagnostic	1859011103	39.91	89.30	1.12	319284
+hg38	int8	prototype	1859011103	39.81	88.96	1.21	317632

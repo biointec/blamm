@@ -37,7 +37,7 @@ if(NOT _blamm_fused_mode STREQUAL "OFF")
 endif()
 
 if(BLAMM_HAVE_FUSED_CUDA)
-    target_sources(blamm PRIVATE src/cuda/fused.cu)
+    target_sources(blamm PRIVATE src/cuda/fused.cu src/cuda/loss.cu)
     target_compile_definitions(blamm PRIVATE HAVE_FUSED_CUDA)
     target_include_directories(blamm SYSTEM PRIVATE "${BLAMM_CUTLASS_INCLUDE_DIR}")
     set_target_properties(blamm PROPERTIES CUDA_STANDARD 17)

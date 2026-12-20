@@ -1,0 +1,26 @@
+--- a/src/pwmscan.cpp
++++ b/src/pwmscan.cpp
+@@ -732,6 +732,7 @@
+         const bool fused = fusedDevices[devID];
+         const bool packed = cudaFilter != CudaFilter::Scores;
+         const bool useLoss = cudaFilter == CudaFilter::FP16Loss || cudaFilter == CudaFilter::INT8Loss;
++        long long candidates = 0;
+
+         checkCuda(cudaSetDevice(devID), "cudaSetDevice");
+         CudaResources resources;
+@@ -906,6 +907,7 @@
+                                 continue;
+
+                         if (nOcc > 0) {
++                                candidates += nOcc;
+                                 if (!packed)
+                                         checkCuda(cudaMemcpy(occScore.get(), d_occScore, nOcc * sizeof(float),
+                                                              cudaMemcpyDeviceToHost), "cudaMemcpy scores");
+@@ -929,6 +931,7 @@
+                 if (task.valid())
+                         task.get();
+
++        fprintf(stderr, "\nCANDIDATES %lld\n", candidates);
+         resources.close();
+         mergeCounts(results);
+ }

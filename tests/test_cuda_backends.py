@@ -119,7 +119,7 @@ class CudaBackendsTest(unittest.TestCase):
 
     @single_gpu
     def test_multiple_workers_and_fast_counts(self):
-        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 128\n")
         # Leave empirical cutoffs for some motifs and use theoretical ones for the rest.
         self.run_blamm("auto", "hist", "-e", "-b", "3", "-t", "1",
                        "motifs.jaspar", "sequences.mf")
@@ -139,8 +139,121 @@ class CudaBackendsTest(unittest.TestCase):
                     with patch.dict(os.environ, BLAMM_CUDA_WORKERS="3"):
                         result = self.run_blamm(backend, *args)
                     self.assertEqual("Using fast counting" in result.stdout, "-pt" in flags)
+                    if "--no-histograms" not in flags:
+                        self.assertNotIn("FP16 loss filter", result.stdout)
                     self.assertIn("3 scan worker(s)", result.stdout)
                     self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+        # A mixed group must fail before truncating a previous output file.
+        error = self.scan("int8", "--count", "-pt", "0.01", success=False)
+        self.assertRegex(error.stderr, "INT8 (requires theoretical cutoffs|CUDA backend unavailable)")
+        self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+    @single_gpu
+    def test_loss_counts_match_cpu(self):
+        # Exercise 8-base packing, partial motif tiles, overlap and ambiguity.
+        # The dense cutoff overflows the initial candidate buffer and retries.
+        rng = random.Random(127)
+        seq = "".join(rng.choices("ACGTacgt", k=5207))
+        (self.root / "blocks.fa").write_text(
+            ">a\n" + seq[:1662] + "N" + seq[1662:3001] + "\n>b\n" + seq[3001:] + "\n")
+        lengths = [1, 4, 7, 8, 9, 12, 15, 16, 17, 24, 25, 32, 33, 40, 65, 99, 128]
+        motifs = ">constant\nA [ 1 ]\nC [ 1 ]\nG [ 1 ]\nT [ 1 ]\n"
+        for n in lengths:
+            motifs += f">m{n}\n"
+            for base in "ACGT":
+                motifs += base + " [ " + " ".join(str(rng.randrange(101)) for _ in range(n)) + " ]\n"
+        (self.root / "blocks.jaspar").write_text(motifs)
+        (self.root / "settings.cfg").write_text(
+            "MATRIX_S_W 13\nMATRIX_S_H_GPU 128\nMATRIX_P_TILE_MIN_ZERO_AREA 16\n")
+        # A fused build may only contain pre-Ampere device code.
+        for alpha in ("0.0001", "0.995"):
+            args = ("-t", "3", "-rc", "-pt", alpha, "--count", "blocks.jaspar", "blocks.fa")
+            self.run_blamm("auto", "scan", *args)
+            expected = (self.root / "counts.tsv").read_bytes()
+            thresholds = (self.root / "PWMthresholds.txt").read_bytes()
+            with patch.dict(os.environ, BLAMM_CUDA_WORKERS="2"):
+                if FUSED:
+                    result = self.run_blamm("fp16", "scan", "-c", *args)
+                    self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+                    self.assertEqual(thresholds, (self.root / "PWMthresholds.txt").read_bytes())
+                    if "FP16 loss filter" in result.stdout:
+                        self.run_blamm("int8", "scan", "-c", *args)
+                        self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+                        self.assertEqual(thresholds, (self.root / "PWMthresholds.txt").read_bytes())
+                        continue
+                error = self.run_blamm("int8", "scan", "-c", *args, success=False)
+                self.assertIn("INT8 CUDA backend unavailable", error.stderr)
+
+    @single_gpu
+    @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_loss_filter_exact_to_binned_boundary(self):
+        # With uniform background, all 4**8 A-prefixed words outrank the
+        # others. Distinct primes (4 * count + 1) give 65,536 distinct ranks,
+        # filling the exact tail. The next group includes CAAAAAAAA, whose
+        # loss comes from just one position. The binned tail can accept it.
+        (self.root / "ranked.jaspar").write_text(
+            ">ranked\nA [ 1000 325 330 340 343 345 352 357 358 ]\n"
+            "C [ 0 303 304 307 309 312 319 322 324 ]\n"
+            "G [ 0 274 277 279 282 288 295 298 300 ]\n"
+            "T [ 0 252 253 255 258 262 265 267 273 ]\n")
+        words = "N".join(a + b * 8 for a in "ACGT" for b in "ACGT")
+        (self.root / "uniform.fa").write_text(">u\n" + words + "\n")
+        (self.root / "biased.fa").write_text(">b\n" + words + "N" + "g" * 2048 + "\n")
+        (self.root / "groups.mf").write_text("uniform uniform.fa\nbiased biased.fa\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 15\nMATRIX_S_H_GPU 128\n")
+        for alpha in ("0.25", "0.5"):
+            args = ("-t", "2", "-rc", "-pt", alpha, "--count", "ranked.jaspar", "groups.mf")
+            self.run_blamm("auto", "scan", "-s", *args)
+            expected = (self.root / "counts.tsv").read_bytes()
+            forward = int(next(row.split()[2] for row in expected.splitlines() if row.startswith(b"uniform\t")))
+            if alpha == "0.25":
+                self.assertEqual(forward, 4)
+            else:
+                self.assertGreaterEqual(forward, 7)
+            result = self.run_blamm("fp16", "scan", "-c", *args)
+            self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+            if "FP16 loss filter" in result.stdout:
+                self.run_blamm("int8", "scan", "-c", *args)
+                self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+    @single_gpu
+    @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_loss_cutoff_ties_and_fallbacks(self):
+        # Exactly one optimal 6-mer per strand under a uniform background.
+        (self.root / "tie.fa").write_text(">s\n" + "AAAAAACCCCCCGGGGGGTTTTTT" * 100 + "\n")
+        (self.root / "tie.jaspar").write_text(
+            ">best\n" + "".join(b + " [ " + ("10 " if b == "A" else "0 ") * 6 + "]\n" for b in "ACGT"))
+        paths = ("tie.jaspar", "tie.fa")
+        flags = ("scan", "-c", "-t", "2", "-rc")
+        for alpha, hits in [("0.000244140624", 0), ("0.000244140625", 100)]:
+            args = (*flags, "--count", "-pt", alpha, *paths)
+            result = self.run_blamm("fp16", *args)
+            loss = "FP16 loss filter" in result.stdout
+            expected = (self.root / "counts.tsv").read_bytes()
+            self.assertEqual([int(v) for v in expected.splitlines()[1].split()[-3:]], [hits, hits, 2 * hits])
+            if loss:
+                self.run_blamm("int8", *args)
+                self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+        if not loss:
+            return
+        with patch.dict(os.environ, BLAMM_CUDA_FAST_COUNT="0"):
+            self.assertNotIn("FP16 loss filter", self.run_blamm("fp16", *args).stdout)
+            self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+            self.assertIn("INT8 requires", self.run_blamm("int8", *args, success=False).stderr)
+        for options in [("-pt", "0.01"), ("--count", "-rt", "0"), ("--count", "-pt", "1")]:
+            result = self.run_blamm("int8", *flags, *options, *paths, success=False)
+            self.assertIn("INT8 requires", result.stderr)
+        (self.root / "settings.cfg").write_text("MATRIX_S_H_GPU 129\n")
+        self.assertNotIn("FP16 loss filter", self.run_blamm("fp16", *args).stdout)
+        self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+        self.assertIn("MATRIX_S_H_GPU", self.run_blamm("int8", *args, success=False).stderr)
+        (self.root / "settings.cfg").unlink()
+        (self.root / "tie.jaspar").write_text(
+            ">long\n" + "".join(b + " [ " + ("10 " if b == "A" else "0 ") * 129 + "]\n" for b in "ACGT"))
+        self.assertNotIn("FP16 loss filter", self.run_blamm("fp16", *args).stdout)
+        self.assertIn("motifs up to 128", self.run_blamm("int8", *args, success=False).stderr)
 
     @single_gpu
     def test_invalid_worker_options(self):
