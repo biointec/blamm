@@ -1,0 +1,11 @@
+--- a/src/pvalue.cpp
++++ b/src/pvalue.cpp
+@@ -236,7 +236,7 @@
+         const double upper = nextafter(bound, numeric_limits<double>::infinity());
+         for (const auto& row : losses)
+                 for (double value : row)
+-                        *dest++ = bound == 0 || value >= upper ? 1.0 : nextafter(value / upper, 0.0);
++                        *dest++ = bound == 0 || !accepts(value) ? 1.0 : nextafter(value / upper, 0.0);
+ }
+
+ unsigned int PvalueTable::index(double loss) const
