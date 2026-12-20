@@ -1,5 +1,7 @@
 # GPU workers and theoretical counts
 
+See also the [A100 FP16 and INT8 kernel experiments](../a100-quantization/README.md) using the three-worker configuration.
+
 Three host workers per GPU overlap CPU processing of candidate matches with device work on other sequence blocks. In the JASPAR CORE 2026 whole-genome benchmark, this overlap accounts for most of the speedup. A separate count optimization skips work whose results would be discarded.
 
 ## Whole-genome count results
