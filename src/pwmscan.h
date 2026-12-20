@@ -148,7 +148,7 @@ private:
         std::vector<bool> fusedDevices;  // chosen CUDA backend for each device
         bool fp16 = false;              // opt-in Tensor Core candidate filter
         size_t cudaWorkers = 1;         // independent scan workers per device
-        bool cudaFastCount = false;     // skip unused scores for theoretical counts
+        bool cudaFastCount = true;      // skip unused scores for theoretical counts
         std::atomic<bool> cudaCancelled{false}; // a failed scan aborts the entire command
         int numThreadsPerDevice;        // number of threads per device
 

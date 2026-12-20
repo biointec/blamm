@@ -120,16 +120,25 @@ class CudaBackendsTest(unittest.TestCase):
     @single_gpu
     def test_multiple_workers_and_fast_counts(self):
         (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 17\n")
-        for backend in (["fused", "fp16"] if FUSED else ["cublas"]):
+        # Leave empirical cutoffs for some motifs and use theoretical ones for the rest.
+        self.run_blamm("auto", "hist", "-e", "-b", "3", "-t", "1",
+                       "motifs.jaspar", "sequences.mf")
+        histograms = sorted(self.root.glob("hist*.dat"))
+        self.assertGreater(len(histograms), 1)
+        for path in histograms[::2]:
+            path.unlink()
+        for backend in (["cublas", "fused", "fp16"] if FUSED else ["cublas"]):
             for flags in [("-pt", "0.01", "--no-histograms"), ("-pt", "0.01"), ("-rt", "0")]:
                 with self.subTest(backend=backend, flags=flags):
                     args = ("scan", "-c", "-rc", "-t", "6", "--count", *flags,
                             "motifs.jaspar", "sequences.mf")
                     with patch.dict(os.environ, BLAMM_CUDA_WORKERS="1", BLAMM_CUDA_FAST_COUNT="0"):
-                        self.run_blamm(backend, *args)
+                        baseline = self.run_blamm(backend, *args)
+                    self.assertNotIn("Using fast counting", baseline.stdout)
                     expected = (self.root / "counts.tsv").read_bytes()
-                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="3", BLAMM_CUDA_FAST_COUNT="1"):
+                    with patch.dict(os.environ, BLAMM_CUDA_WORKERS="3"):
                         result = self.run_blamm(backend, *args)
+                    self.assertEqual("Using fast counting" in result.stdout, "-pt" in flags)
                     self.assertIn("3 scan worker(s)", result.stdout)
                     self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
 

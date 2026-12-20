@@ -61,7 +61,9 @@ By default, GPU scans use fused FP32 on supported devices and fall back to cuBLA
 
 The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. It rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. The CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
 
-The [GPU worker experiment](benchmarks/gpu-workers/README.md) lets several host threads feed one GPU. Set `BLAMM_CUDA_WORKERS=3` to try three scan workers per device. Each worker allocates its own CUDA buffers. For `--count` with theoretical p-value filtering, `BLAMM_CUDA_FAST_COUNT=1` skips coordinate lookup and score reconstruction while retaining the exact loss test. Defaults are one worker and the ordinary scoring path.
+GPU scans use one scan worker per device by default. Set `BLAMM_CUDA_WORKERS=3` to overlap GPU computation with CPU filtering. Each worker allocates its own CUDA buffers. See the [A100 and H100 benchmarks](benchmarks/gpu-workers/README.md) for timings and memory use.
+
+GPU scans with `--count` automatically skip coordinate lookup and score reconstruction for motifs with theoretical p-value thresholds. They still check sequence boundaries and apply the same loss test. Empirical thresholds, absolute and relative score cutoffs, and per-hit output keep their usual scoring path. Set `BLAMM_CUDA_FAST_COUNT=0` to disable the shortcut.
 
 CUDA builds include code for several GPU generations and PTX for forward compatibility. You can choose targets explicitly with CMake's standard option, for example `-DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90"`. Older GPUs such as the GTX 1080 Ti need a compatible toolkit such as CUDA 12; CUDA 13 requires Turing or newer GPUs.
 
