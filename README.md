@@ -4,7 +4,7 @@
 
 BLAMM finds position weight matrix (PWM) matches in DNA sequences. It scans on CPUs using BLAS, or on NVIDIA GPUs using cuBLAS or optional fused FP32, FP16 and INT8 kernels.
 
-The [CPU and GPU benchmarks](#cpu-and-gpu-performance) compare BLAMM with FIMO, MOODS, LightMotif and yamtk.
+BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.09 seconds** using INT8 on a single GeForce RTX 4060 Ti. See the [GPU count benchmarks](#counting-matches-without-writing-individual-hits) or [compare per-hit scans](#end-to-end-scans-with-per-hit-output) with FIMO, MOODS, LightMotif and yamtk.
 
 **Upgrading from 1.x?** BLAMM 2.0.0 writes GFF3 by default and replaces `MATRIX_S_H` with separate CPU and GPU settings. See the [migration notes](CHANGELOG.md#breaking-changes) before updating existing workflows.
 
@@ -57,17 +57,15 @@ cmake -S . -B build-gpu -DBLAMM_CUDA=ON -DBLAMM_FUSED_CUDA=ON \
 cmake --build build-gpu --parallel
 ```
 
-`BLAMM_FUSED_CUDA` defaults to `AUTO`: fusion is enabled when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
+With the default `BLAMM_FUSED_CUDA=AUTO`, CMake enables fusion when its dependencies are available. Set it to `OFF` to use cuBLAS without CUTLASS, or `ON` to require fusion at build time.
 
 By default, GPU scans use fused FP32 on supported devices and fall back to cuBLAS. Set `BLAMM_CUDA_BACKEND` to `fused`, `cublas`, `fp16` or [`int8` for theoretical counts](#gpu-loss-filters) to request a specific backend. An explicit request fails if any selected GPU cannot run that backend.
 
 The optional `fp16` backend requires Tensor Cores and a build targeting compute capability 7.5 or later. Its general score filter rounds motif weights upward and uses FP16 inputs with FP32 accumulation to find candidate matches. When a score is needed, the CPU rescores candidates with the original FP32 weights before applying the usual cutoff and tie checks. This works best with selective thresholds. Reporting most windows can make CPU rescoring expensive.
 
-GPU scans use one scan worker per device by default. Set `BLAMM_CUDA_WORKERS=3` to overlap GPU computation with CPU filtering. Each worker allocates its own CUDA buffers. See the [A100 and H100 benchmarks](benchmarks/gpu-workers/README.md) for timings and memory use.
+GPU scans use one scan worker per device by default. Set `BLAMM_CUDA_WORKERS=3` to overlap GPU computation with CPU filtering. Each worker allocates its own CUDA buffers. See [GPU worker tuning](benchmarks/gpu-workers/README.md) for memory use and thread limits.
 
-GPU scans with `--count` automatically skip coordinate lookup and score reconstruction for motifs with theoretical p-value thresholds. They still check sequence boundaries and apply the same loss test. Empirical thresholds, absolute and relative score cutoffs, and per-hit output keep their usual scoring path. Set `BLAMM_CUDA_FAST_COUNT=0` to disable the shortcut.
-
-CUDA builds include code for several GPU generations and PTX for forward compatibility. You can choose targets explicitly with CMake's standard option, for example `-DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90"`. Older GPUs such as the GTX 1080 Ti need a compatible toolkit such as CUDA 12; CUDA 13 requires Turing or newer GPUs.
+CUDA builds include code for several GPU generations and PTX for forward compatibility. You can choose targets explicitly with CMake's standard option, for example `-DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90"`. Older GPUs such as the GTX 1080 Ti need a compatible toolkit such as CUDA 12. CUDA 13 requires Turing or newer GPUs.
 
 ## Quick start
 
@@ -86,7 +84,7 @@ cd example
 
 Matches are written to `occurrences.gff3` by default. Use `-o matches.bed` for BED6 or add `-c` to scan on GPUs. The `-rc` option searches both strands. Without it, BLAMM searches only the forward strand.
 
-Set BLAMM's worker count with `-t`, for example `-t 4`. BLAMM automatically limits OpenBLAS and Intel oneMKL to one thread per call. Other BLAS libraries keep their own threading defaults.
+Set the CPU thread budget with `-t`, for example `-t 4`. BLAMM automatically limits OpenBLAS and Intel oneMKL to one thread per call. Other BLAS libraries keep their own threading defaults.
 
 ## Inputs and workflow
 
@@ -159,7 +157,7 @@ Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff 
 
 For theoretical `-pt`, all words tied at a score share the same p-value. For example, a unique best word of length six under a uniform background has probability `1/4096`. At `-pt 0.0001` that motif has no matches and its threshold is `inf`. At `-pt 0.000244140625` the best word qualifies. The endpoints `-pt 0` and `-pt 1` accept no words and all valid words, respectively.
 
-Useful scan options are `-rc` for both strands, `-t` for the worker count, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
+Useful scan options are `-rc` for both strands, `-t` for the CPU thread budget, `-o` for the output filename, and `-c` for CUDA. To use one GPU explicitly:
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 blamm scan -c -rc -pt 0.0001 motifs.jaspar sequences.mf
@@ -236,13 +234,14 @@ The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `r
 The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
 
 #### GPU loss filters
-See the [A100](benchmarks/a100-loss-filters/README.md) and [H100](benchmarks/h100-loss-filters/README.md) comparisons of all four GPU paths for whole-genome count timings and the candidate filtering diagnostic.
 
-For theoretical counts on supported GPUs, `fp16` automatically uses a faster candidate filter. You can also request `int8` explicitly. For example, with three workers on one GPU, run
+For theoretical counts, GPU scans skip coordinate lookup and score reconstruction. Set `BLAMM_CUDA_FAST_COUNT=0` to disable this shortcut. Empirical thresholds, absolute and relative score cutoffs, and per-hit output keep their usual scoring path.
+
+With `BLAMM_CUDA_BACKEND=fp16`, BLAMM automatically uses the FP16 loss filter when available. To try the INT8 filter with [the benchmark settings](#counting-matches-without-writing-individual-hits), run the following command on one GPU.
 
 ```bash
-BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=fp16 blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
-BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=int8 blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
+BLAMM_CUDA_WORKERS=3 BLAMM_CUDA_BACKEND=int8 \
+    blamm scan -c -t 6 -rc -pt 1e-4 --count motifs.jaspar hg38.fa
 ```
 
 The GPU rounds each position's loss from the best score downward. FP16 uses FP32 accumulation and unsigned INT8 uses INT32 accumulation. Rounding can send extra candidates to the CPU. The CPU checks sequence boundaries and applies the original double-precision loss test to every valid candidate.
@@ -277,13 +276,27 @@ A saved **empirical** histogram uses the original interpolated score cutoff. The
 
 ## CPU and GPU performance
 
-Scanning **all 2,633 non-redundant JASPAR CORE 2026 motifs** on both strands of the complete human hg38 reference took **19 min 4 s on CPU**, **4 min 38 s on GPU with fused FP32** and **4 min 7 s with fused FP16**. Each run wrote 1,780,568,938 matches to a 135.8 GB GFF3 file. The two fused backends were 4.1× and 4.6× as fast as the default CPU scan, respectively.
+We scanned both strands of the complete human **hg38** reference with all **2,633 non-redundant JASPAR CORE 2026 motifs** at a nominal p-value threshold of 0.0001. The [workload](benchmarks/README.md#workload) follows [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) with a newer motif collection. BLAMM timings include reading the FASTA file, estimating the background, calculating thresholds, scanning and writing output.
 
-We used an Intel Core i7-13700F (16 cores, 24 threads), one GeForce RTX 4060 Ti (8 GB) and an SSD under Ubuntu 24.04 on WSL2. The workload follows [Table 3 of the BLAMM paper](https://link.springer.com/article/10.1186/s12859-020-3348-6) with a newer motif collection. The [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle) contains 3,043,453,468 A/C/G/T bases across 3,366 sequences.
+### Counting matches without writing individual hits
+
+With `--count`, BLAMM writes one row per motif with forward and reverse totals. **Every run produced byte-identical count and threshold files**, with 1,780,568,938 matches in total.
+
+| GPU | FP16 baseline | FP16 loss filter | INT8 loss filter |
+| --- | ---: | ---: | ---: |
+| GeForce RTX 4060 Ti (8 GB) | 115.08 s | 58.09 s (1.98×) | **36.09 s (3.19×)** |
+| A100 SXM4 (80 GB) | 66.69 s | 46.50 s (1.43×) | **40.11 s (1.66×)** |
+| H100 NVL | 55.45 s | 38.38 s (1.44×) | **34.60 s (1.60×)** |
+
+Speedups compare the [loss filters](#gpu-loss-filters) at `bd136a5` with the FP16 score filter at `25ef908` on the same machine. Each run used one GPU, three scan workers and six CPU threads. For each loss filter on the A100, we report the mean of two runs. All other timings are single runs. H100 timings include candidate counters.
+
+[Reproduce the counts](benchmarks/README.md#reproduce-the-gpu-counts) · [RTX 4060 Ti measurements](benchmarks/rtx4060ti-loss-filters.tsv) · [A100 report](benchmarks/a100-loss-filters/verification.md) · [H100 report](benchmarks/h100-loss-filters/verification.md)
 
 ### End-to-end scans with per-hit output
 
-Each time covers one invocation, including FASTA input, threshold calculation, scanning and writing uncompressed hits to the SSD. BLAMM also estimated the background during each run. All workflows used a nominal p-value threshold of 0.0001. **Hit sets and output formats differ across tools.** The timings compare complete workflows and include the cost of writing different numbers of records.
+BLAMM scanned hg38 and wrote **135.8 GB of GFF3** to SSD in **4 min 7 s** with FP16 on the RTX 4060 Ti and **19 min 4 s** on the CPU. This earlier comparison used BLAMM `e62a09b`, an Intel Core i7-13700F (16 cores, 24 threads) and Ubuntu 24.04 under WSL2.
+
+**Hit sets and output formats differ across tools.** Each time covers one complete invocation, including the cost of writing uncompressed records.
 
 | Scanner | hg38 time | hg38 matches | Chromosome 1 time | Chromosome 1 matches |
 | --- | ---: | ---: | ---: | ---: |
@@ -300,20 +313,7 @@ BLAMM CPU was the fastest CPU workflow in this comparison. On hg38 it was 1.63×
 
 CPU workflows used 24 threads or processes. The MOODS and LightMotif adapters write six-column TSV. FIMO and yamtk report p-values along with their hits. We limited FIMO to chromosome 1 after that run took 87 minutes. The [benchmark report](benchmarks/README.md) explains the differences in reported matches, including how tools handle short motifs.
 
-### Counting matches without writing individual hits
-
-BLAMM's `--count` writes forward and reverse totals for each motif. All four backends produced byte-identical count tables on hg38.
-
-| BLAMM backend | hg38 count-only time | Speedup over default CPU in count-only mode |
-| --- | ---: | ---: |
-| CPU (oneMKL) | 1,139.31 s | 1.00× |
-| cuBLAS | 729.79 s | 1.56× |
-| Fused FP32 | 258.66 s | 4.40× |
-| Fused FP16 | 175.43 s | 6.49× |
-
-The fastest count-only run took 2 min 55 s with fused FP16. Counting saved about 71 s on that backend and about 4 s on the default CPU run.
-
-See the [reproduction instructions](benchmarks/README.md#reproduce), [raw measurements](benchmarks/results.tsv), [CPU optimization results](benchmarks/README.md#what-changed-on-the-cpu) and [historical JASPAR CORE 2018 benchmark](benchmarks/2018.md).
+[Reproduce the comparison](benchmarks/README.md#reproduce) · [Raw measurements](benchmarks/results.tsv) · [CPU optimizations](benchmarks/README.md#what-changed-on-the-cpu) · [JASPAR CORE 2018 results](benchmarks/2018.md)
 
 ## Advanced settings
 
