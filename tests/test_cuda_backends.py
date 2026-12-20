@@ -144,6 +144,11 @@ class CudaBackendsTest(unittest.TestCase):
                     self.assertIn("3 scan worker(s)", result.stdout)
                     self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
 
+        for args in [(), ("--count",)]:
+            result = self.scan("auto", "-pt", "0.01", *args)
+            self.assertIn("FP32", result.stdout)
+
+        expected = (self.root / "counts.tsv").read_bytes()
         # A mixed group must fail before truncating a previous output file.
         error = self.scan("int8", "--count", "-pt", "0.01", success=False)
         self.assertRegex(error.stderr, "INT8 (requires theoretical cutoffs|CUDA backend unavailable)")
@@ -254,6 +259,61 @@ class CudaBackendsTest(unittest.TestCase):
             ">long\n" + "".join(b + " [ " + ("10 " if b == "A" else "0 ") * 129 + "]\n" for b in "ACGT"))
         self.assertNotIn("FP16 loss filter", self.run_blamm("fp16", *args).stdout)
         self.assertIn("motifs up to 128", self.run_blamm("int8", *args, success=False).stderr)
+
+    @single_gpu
+    def test_automatic_precision(self):
+        # A fused build may only have FP32, or FP16 but no SM80 loss kernels.
+        fallback = "fused FP32" if FUSED else "cuBLAS FP32"
+        explicit = "fused" if FUSED else "cublas"
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 7\nMATRIX_S_H_GPU 128\n")
+        flags = ("-pt", "0.01", "--no-histograms")
+        for extra, name in [(("--count",), "counts.tsv"), (("--pvalues",), "occurrences.gff3"),
+                            (("-f", "bed"), "occurrences.bed")]:
+            with self.subTest(extra=extra):
+                file = self.root / name
+                result = self.scan(explicit, *flags, *extra)
+                self.assertIn(fallback, result.stdout)
+                expected = sorted(file.read_bytes().splitlines())
+                cutoffs = (self.root / "PWMthresholds.txt").read_bytes()
+                selected = fallback
+                if FUSED:
+                    probe = self.scan("fp16", *flags, *extra)
+                    if "--count" not in extra:
+                        selected = "fused FP16"
+                    elif "FP16 loss filter" in probe.stdout:
+                        selected = "INT8 loss"
+                result = self.scan("auto", *flags, *extra)
+                self.assertIn("GPU 0: " + selected, result.stdout)
+                self.assertEqual(expected, sorted(file.read_bytes().splitlines()))
+                self.assertEqual(cutoffs, (self.root / "PWMthresholds.txt").read_bytes())
+
+        with patch.dict(os.environ, BLAMM_CUDA_FAST_COUNT="0"):
+            self.assertIn(fallback, self.scan("auto", "--count", *flags).stdout)
+        (self.root / "settings.cfg").write_text("MATRIX_S_H_GPU 129\n")
+        self.assertIn(fallback, self.scan("auto", "--count", *flags).stdout)
+        for args in [("-at", "2"), ("-rt", "1"), ("-pt", "0"), ("--count", "-pt", "1")]:
+            self.assertIn(fallback, self.scan("auto", *args).stdout)
+
+    @single_gpu
+    def test_automatic_workers(self):
+        # The two groups share one invocation but have different amounts of work.
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 8\nMATRIX_S_H_GPU 128\n")
+        (self.root / "large.fa").write_text(">large\n" + "ACGT" * 2048 + "\n")
+        (self.root / "groups.mf").write_text("small sequences.fa\nlarge large.fa\n")
+        for flags, name in [(("--count",), "counts.tsv"), ((), "occurrences.gff3")]:
+            args = ("-pt", "0.001", "-rc", *flags, "motifs.jaspar", "groups.mf")
+            output = self.root / name
+            with patch.dict(os.environ, BLAMM_CUDA_WORKERS="1"):
+                result = self.run_blamm("auto", "scan", "-c", "-t", "6", *args)
+                self.assertEqual(result.stdout.count("Using 1 scan worker(s)"), 2)
+                expected = sorted(output.read_bytes().splitlines())
+            for threads, count in [(1, 1), (2, 2 if flags else 1), (4, 3 if flags else 2), (6, 3)]:
+                with self.subTest(flags=flags, threads=threads):
+                    result = self.run_blamm("auto", "scan", "-c", "-t", str(threads), *args)
+                    workers = [int(line.split()[1]) for line in result.stdout.splitlines()
+                               if "scan worker(s)" in line]
+                    self.assertEqual(workers, [1, count])
+                    self.assertEqual(expected, sorted(output.read_bytes().splitlines()))
 
     @single_gpu
     def test_invalid_worker_options(self):

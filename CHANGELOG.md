@@ -13,7 +13,7 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 ### Added
 
 - [Count-only scans](README.md#count-matches-per-motif) with `--count` report forward and reverse totals for every motif in each sequence group.
-- Multiple scan workers per GPU with `BLAMM_CUDA_WORKERS`. The default is one worker per device.
+- Automatic selection of one to three scan workers per GPU based on group size, CPU threads and available GPU memory. Set `BLAMM_CUDA_WORKERS` to override it.
 - Workflow options to redirect or skip the scan threshold table, ignore saved histograms, select or disable settings files and suppress routine messages. See [Running in a workflow](README.md#running-in-a-workflow).
 - MEME DNA motif input for `scan` and `hist`. Use `--meme-background` to score matches and calculate probabilities using the frequencies in the motif file.
 - Direct FASTA and gzip-compressed FASTA input for `scan`, `dict` and `hist`. Scans compute missing dictionaries and theoretical score histograms in memory, so a single command can scan a genome.
@@ -21,9 +21,8 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 - Optional per-hit p-values in GFF3 output with `blamm scan --pvalues`.
 - BED6 output with zero-based, half-open coordinates and scores scaled to 0–1000. Use `-o matches.bed` or `--format bed`.
 - Optional fused FP32 GPU backend that combines matrix multiplication and filtering. In the chromosome 1 benchmark with 1,404 motifs on an RTX 4060 Ti, it was approximately **1.5× faster** than cuBLAS with separate filtering.
-- Automatic selection of the fused FP32 backend on supported GPUs, with cuBLAS fallback.
-- Opt-in fused FP16 Tensor Core filtering with FP32 accumulation and rescoring. Set `BLAMM_CUDA_BACKEND=fp16` on a GPU with compute capability 7.5 or later.
-- Faster theoretical GPU counts using [FP16 and optional unsigned INT8 loss filters](README.md#gpu-loss-filters) on compute capability 8.0 and newer. The CPU verifies candidates with the original loss table.
+- Automatic [GPU filter selection](README.md#gpu-defaults) for theoretical p-value scans. Eligible counts use unsigned INT8 on compute capability 8.0 or later. Per-hit scans use FP16 with FP32 accumulation and rescoring on compute capability 7.5 or later. Other scans fall back to fused FP32 or cuBLAS.
+- [FP16 and INT8 loss filters](README.md#gpu-loss-filters) for theoretical counts. The CPU verifies candidates with the original loss table. Set `BLAMM_CUDA_BACKEND` to request a specific backend.
 - CUDA builds targeting multiple GPU generations, with PTX for forward compatibility.
 - CTest integration for the existing tests and new CUDA backend checks.
 
