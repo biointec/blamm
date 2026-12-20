@@ -54,6 +54,7 @@ From the benchmark working directory containing build/blamm and data/, run in Ba
 ```bash
 set -e
 root=$PWD
+threads=(-t 6)  # H100 with six CPU cores. Use threads=() for the A100 run.
 out=$(mktemp -d)
 echo "$out"
 export OMP_PROC_BIND=FALSE OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
@@ -68,7 +69,7 @@ for ref in chr1 hg38; do
                 mkdir "$out/$ref-$mode-$options"
                 cd "$out/$ref-$mode-$options"
                 /usr/bin/time -f '%e %U %S %M' -o usage \
-                    "$root/build/blamm" scan -c -rc -pt 1e-4 --count -o hits.tsv \
+                    "$root/build/blamm" scan "${threads[@]}" -c -rc -pt 1e-4 --count -o hits.tsv \
                     "$root/data/core.jaspar" "$root/data/$ref.fa" >log 2>&1
                 grep -E 'GPU 0:|scan worker|Counted' log
                 cat usage
@@ -81,6 +82,6 @@ for ref in chr1 hg38; do
 done
 ```
 
-Add `1:1` and `3:0` to the options loop to isolate the changes. The worker count must be positive and fit the per-device host thread budget, which is at least one. Each scan worker can also start up to four GFF writer tasks. Limit concurrency on memory-constrained systems. The count option accepts 0 or 1. Both optimizations are opt-in. The original prototype used different environment variables.
+Add `1:1` and `3:0` to the options loop to isolate the changes. The worker count must be positive and fit the per-device host thread budget, which is at least one. Scan workers and GFF writers share this budget. Each scan worker can use up to four spare threads for output and writes its own output when none are available. Limit concurrency on memory-constrained systems. The count option accepts 0 or 1. Both optimizations are opt-in. The original prototype used different environment variables.
 
 On the test cluster, inherited OMP_PROC_BIND=TRUE with GNU-threaded oneMKL narrowed the parent thread's affinity to a single CPU during MKL initialization. Native workers inherited that mask. Disabling binding for the benchmark subprocess preserved the scheduler allocation. Check actual thread affinity when comparing hosts.
