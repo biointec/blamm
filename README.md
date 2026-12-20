@@ -4,7 +4,7 @@
 
 BLAMM scans DNA sequences for position weight matrix (PWM) matches on CPUs and NVIDIA GPUs. It reads JASPAR and MEME motifs. Choose GFF3 or BED6 for individual matches, or TSV for counts by motif and strand.
 
-BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.09 seconds** using INT8 on a single GeForce RTX 4060 Ti.
+BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.1 seconds** using INT8 on a single GeForce RTX 4060 Ti.
 
 [Quick start](#quick-start) · [Build](#build) · [Workflow options](#running-in-a-workflow) · [Benchmarks](#cpu-and-gpu-performance) · [Upgrading to 2.0.0](CHANGELOG.md#breaking-changes)
 
@@ -277,9 +277,9 @@ All six configurations counted **1,780,568,938 matches** and produced byte-ident
 
 | GPU | FP16 | INT8 |
 | --- | ---: | ---: |
-| GeForce RTX 4060 Ti (8 GB) | 58.09 s | **36.09 s** |
-| A100 SXM4 (80 GB) | 46.50 s | **40.11 s** |
-| H100 NVL | 38.38 s | **34.60 s** |
+| GeForce RTX 4060 Ti (8 GB) | 58.1 s | **36.1 s** |
+| A100 SXM4 (80 GB) | 46.5 s | **40.1 s** |
+| H100 NVL | 38.4 s | **34.6 s** |
 
 Each `--count` scan used one GPU, three workers and six CPU threads. A100 times are means of two runs. RTX and H100 times are single runs. H100 timings include candidate counters.
 
@@ -287,18 +287,18 @@ Each `--count` scan used one GPU, three workers and six CPU threads. A100 times 
 
 ### End-to-end scans with per-hit output
 
-BLAMM wrote **135.8 GB of GFF3** to SSD in **4 min 7 s** on the RTX 4060 Ti with FP16 and **19 min 4 s** on an Intel Core i7-13700F. CPU workflows used 24 threads or processes. All runs used Ubuntu 24.04 under WSL2.
+BLAMM wrote **135.8 GB of GFF3** to SSD in **4 min 07 s** on the RTX 4060 Ti with FP16 and **19 min 04 s** on an Intel Core i7-13700F. CPU workflows used 24 threads or processes. All runs used Ubuntu 24.04 under WSL2.
 
 | Scanner | hg38 time | hg38 matches | Chromosome 1 time |
 | --- | ---: | ---: | ---: |
-| BLAMM GPU, fused FP16 | **246.57 s** | 1,780,568,938 | **14.60 s** |
-| BLAMM GPU, fused FP32 | 278.13 s | 1,780,568,938 | 23.40 s |
-| BLAMM GPU, cuBLAS | 758.72 s | 1,780,568,938 | 59.85 s |
-| BLAMM CPU, oneMKL | **1,143.78 s** | 1,780,568,938 | **85.27 s** |
-| MOODS 1.9.4.1 (Python) | 1,863.42 s | 3,428,052,500 | 164.44 s |
-| LightMotif 0.10.1 (Python) | 2,415.69 s | 1,952,230,182 | 191.98 s |
-| yamtk 2.3.2 | 2,932.46 s | 1,775,694,287 | 231.81 s |
-| FIMO 5.5.9 | — | — | 5,207.56 s |
+| BLAMM GPU, fused FP16 | **4 min 07 s** | 1,780,568,938 | **14.6 s** |
+| BLAMM GPU, fused FP32 | 4 min 38 s | 1,780,568,938 | 23.4 s |
+| BLAMM GPU, cuBLAS | 12 min 39 s | 1,780,568,938 | 59.9 s |
+| BLAMM CPU, oneMKL | **19 min 04 s** | 1,780,568,938 | **1 min 25 s** |
+| MOODS 1.9.4.1 (Python) | 31 min 03 s | 3,428,052,500 | 2 min 44 s |
+| LightMotif 0.10.1 (Python) | 40 min 16 s | 1,952,230,182 | 3 min 12 s |
+| yamtk 2.3.2 | 48 min 52 s | 1,775,694,287 | 3 min 52 s |
+| FIMO 5.5.9 | — | — | 86 min 48 s |
 
 **Hit counts and output formats differ across tools.** Each time includes writing uncompressed records. We ran FIMO on chromosome 1 only.
 
