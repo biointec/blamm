@@ -1,4 +1,6 @@
 option(BLAMM_TEST_CUDA "Run tests that require an NVIDIA GPU" OFF)
+add_test(NAME cutlass_setup COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/test_cutlass.cmake")
+set_tests_properties(cutlass_setup PROPERTIES LABELS cpu TIMEOUT 30)
 if(BLAMM_OPENBLAS_THREADS OR BLAMM_MKL_THREADS)
     # Query the linked library in a worker, with conflicting defaults.
     cmake_push_check_state(RESET)
