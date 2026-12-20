@@ -34,14 +34,16 @@ target_compile_options(blamm PRIVATE
 
 # Some C++17 libraries provide only integer to_chars. Keep the C++11 fallback.
 include(CheckCXXSourceCompiles)
+# Keep the feature check valid when reconfiguring with a different C++ standard.
+set(_blamm_chars_probe "BLAMM_FLOAT_TO_CHARS_CXX${CMAKE_CXX_STANDARD}")
 check_cxx_source_compiles([=[
     #include <charconv>
     int main() {
         char buf[64];
         std::to_chars(buf, buf + sizeof(buf), 1.25, std::chars_format::general, 17);
     }
-]=] BLAMM_HAVE_FLOAT_TO_CHARS)
-if(BLAMM_HAVE_FLOAT_TO_CHARS)
+]=] ${_blamm_chars_probe})
+if(${_blamm_chars_probe})
     target_compile_definitions(blamm PRIVATE HAVE_FLOAT_TO_CHARS)
 endif()
 

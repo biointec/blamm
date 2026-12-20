@@ -43,3 +43,4 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 - Fixed scanning of lowercase DNA and FASTA files with Windows line endings.
 - Included thresholds for motifs longer than the input sequences.
 - Improved reporting of invalid thresholds, unavailable CUDA devices, and output-file failures.
+- Fixed a build failure when switching an existing CMake build directory from C++17 to C++11.
