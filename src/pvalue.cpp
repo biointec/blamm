@@ -230,13 +230,14 @@ void PvalueTable::normalizedLosses(double* dest) const
         assert(filtering);
         // accepts() is the union of an exact and an optional binned tail.
         // Every accepted window has loss strictly below the larger boundary.
-        // Round the boundary outwards and the fractions towards zero. The
-        // host adds its tie tolerance only when deciding final acceptance.
+        // Losses are nonnegative. If one contribution already fails accepts(),
+        // adding others cannot rescue the window. Saturate it even at a tie.
+        // For all other contributions keep the conservative rounding.
         const double bound = max(firstExcludedLoss, firstExcludedBin ? firstExcludedBin / scale : 0.0);
         const double upper = nextafter(bound, numeric_limits<double>::infinity());
         for (const auto& row : losses)
                 for (double value : row)
-                        *dest++ = bound == 0 || value >= upper ? 1.0 : nextafter(value / upper, 0.0);
+                        *dest++ = bound == 0 || !accepts(value) ? 1.0 : nextafter(value / upper, 0.0);
 }
 
 unsigned int PvalueTable::index(double loss) const

@@ -187,6 +187,38 @@ class CudaBackendsTest(unittest.TestCase):
 
     @single_gpu
     @unittest.skipUnless(FUSED, "requires fused backend")
+    def test_loss_filter_exact_to_binned_boundary(self):
+        # With uniform background, all 4**8 A-prefixed words outrank the
+        # others. Distinct primes (4 * count + 1) give 65,536 distinct ranks,
+        # filling the exact tail. The next group includes CAAAAAAAA, whose
+        # loss comes from just one position. The binned tail can accept it.
+        (self.root / "ranked.jaspar").write_text(
+            ">ranked\nA [ 1000 325 330 340 343 345 352 357 358 ]\n"
+            "C [ 0 303 304 307 309 312 319 322 324 ]\n"
+            "G [ 0 274 277 279 282 288 295 298 300 ]\n"
+            "T [ 0 252 253 255 258 262 265 267 273 ]\n")
+        words = "N".join(a + b * 8 for a in "ACGT" for b in "ACGT")
+        (self.root / "uniform.fa").write_text(">u\n" + words + "\n")
+        (self.root / "biased.fa").write_text(">b\n" + words + "N" + "g" * 2048 + "\n")
+        (self.root / "groups.mf").write_text("uniform uniform.fa\nbiased biased.fa\n")
+        (self.root / "settings.cfg").write_text("MATRIX_S_W 15\nMATRIX_S_H_GPU 128\n")
+        for alpha in ("0.25", "0.5"):
+            args = ("-t", "2", "-rc", "-pt", alpha, "--count", "ranked.jaspar", "groups.mf")
+            self.run_blamm("auto", "scan", "-s", *args)
+            expected = (self.root / "counts.tsv").read_bytes()
+            forward = int(next(row.split()[2] for row in expected.splitlines() if row.startswith(b"uniform\t")))
+            if alpha == "0.25":
+                self.assertEqual(forward, 4)
+            else:
+                self.assertGreaterEqual(forward, 7)
+            result = self.run_blamm("fp16", "scan", "-c", *args)
+            self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+            if "FP16 loss filter" in result.stdout:
+                self.run_blamm("int8", "scan", "-c", *args)
+                self.assertEqual(expected, (self.root / "counts.tsv").read_bytes())
+
+    @single_gpu
+    @unittest.skipUnless(FUSED, "requires fused backend")
     def test_loss_cutoff_ties_and_fallbacks(self):
         # Exactly one optimal 6-mer per strand under a uniform background.
         (self.root / "tie.fa").write_text(">s\n" + "AAAAAACCCCCCGGGGGGTTTTTT" * 100 + "\n")
