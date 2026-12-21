@@ -346,7 +346,26 @@ void Motif::prepareScoreCheck(const BackgroundProbabilities& background, double 
                 nextafterf(conversion + magnitude * nu / (1 - nu), numeric_limits<float>::infinity());
 }
 
-float Motif::checkedScore(const char* window) const
+void Motif::setRelativeThreshold(double fraction)
+{
+        // Use the same weights and summation order as checkedScore. The
+        // endpoints use separate all-window and exact-maximum scan paths.
+        assert(fraction > 0 && fraction < 1 && precisePWM.size() == size());
+        double lo = 0, hi = 0, magnitude = 0;
+        for (size_t pos = 0; pos < size(); ++pos) {
+                const auto& row = precisePWM[revComp ? size() - pos - 1 : pos];
+                const auto bounds = minmax_element(row.begin(), row.end());
+                lo += *bounds.first;
+                hi += *bounds.second;
+                magnitude += max(abs(*bounds.first), abs(*bounds.second));
+        }
+        const double cutoff = (1 - fraction) * lo + fraction * hi;
+        threshold = static_cast<float>(cutoff);
+        // Allow for double-precision roundoff in both sums and interpolation.
+        inclusiveCutoff = cutoff - numeric_limits<double>::epsilon() * (size() + 4) * magnitude;
+}
+
+double Motif::checkedScore(const char* window) const
 {
         double score = 0, magnitude = 0;
         for (size_t pos = 0; pos < size(); ++pos) {
@@ -358,7 +377,7 @@ float Motif::checkedScore(const char* window) const
         // Cancellation of opposite log odds can leave a double-precision
         // residual. Preserve the inclusive zero boundary for those ties.
         const double residual = numeric_limits<double>::epsilon() * (size() + 2) * magnitude;
-        return abs(score) <= residual ? 0.0f : static_cast<float>(score);
+        return abs(score) <= residual ? 0.0 : score;
 }
 
 void Motif::prepareMaximumBases(const BackgroundProbabilities& background, double pseudocount)

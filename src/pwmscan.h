@@ -131,7 +131,7 @@ private:
         float absThreshold;             // asbolute PWM threshold
 
         bool relThSpecified;            // relative PWM threshold specified
-        float relThreshold;             // relative PWM threshold
+        double relThreshold;            // relative PWM threshold
 
         bool pvalueSpecified;           // p-value threshold specified
         double pvalue;                   // p-value threshold
