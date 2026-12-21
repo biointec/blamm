@@ -56,6 +56,19 @@ class ThresholdBoundariesTest(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)), "duplicate matches")
         return {key: row.score for key, row in zip(keys, rows)}
 
+    def test_cpu_single_tie_in_each_vector_lane(self):
+        # At each offset only one row reaches the maximum. Skipping a
+        # group on equality or overlooking any lane would lose that hit.
+        (self.directory / "settings.cfg").write_text("MATRIX_S_W 32\nMATRIX_S_H_CPU 16\n")
+        self.motifs({"m": [[100, 0, 0, 0]]})
+        seq = list("C" * (32 * 16))
+        starts = [32 * row + row for row in range(16)]
+        for start in starts:
+            seq[start] = "A"
+        self.sequences("".join(seq))
+        self.assertEqual(self.scan((), "-rt", "1").keys(),
+                         {("m", i, i + 1, "+") for i in starts})
+
     def test_cpu_tiles_vector_groups_and_partial_rows(self):
         # A 33-row matrix has two complete groups of 16 and one scalar row.
         # Distinct motif widths force multiple tiles sharing the score buffer.
