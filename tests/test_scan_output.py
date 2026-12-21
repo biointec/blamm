@@ -71,6 +71,34 @@ class ScanOutputTest(unittest.TestCase):
         (self.directory / "PWMthresholds.txt").mkdir()
         self.assert_output_failure(self.scan(), "PWMthresholds.txt")
 
+    def test_invalid_pwm_preserves_outputs_before_scanning_any_group(self):
+        (self.directory / "settings.cfg").write_text("PSEUDOCOUNT 0\n")
+        # A zero motif count is invalid immediately. With positive counts,
+        # only the second group's missing background bases invalidate the PWM.
+        (self.directory / "positive.jaspar").write_text(
+            ">positive\nA [ 4 ]\nC [ 3 ]\nG [ 2 ]\nT [ 1 ]\n"
+        )
+        (self.directory / "biased.fa").write_text(">biased\nAAAA\n")
+        (self.directory / "groups.mf").write_text("first small.fa\nsecond biased.fa\n")
+        hits = self.directory / "occurrences.gff3"
+        cuts = self.directory / "PWMthresholds.txt"
+        for flags, motifs, sequences in [
+            ((), "motifs.jaspar", "small.mf"),
+            (("-at", "0"), "positive.jaspar", "groups.mf"),
+            (("-pt", "1"), "positive.jaspar", "groups.mf"),
+            (("-pt", "0.5", "--no-histograms"), "positive.jaspar", "groups.mf"),
+        ]:
+            for output in ((), ("-o", "-")):
+                with self.subTest(flags=flags, output=output):
+                    hits.write_bytes(b"previous hits")
+                    cuts.write_bytes(b"previous thresholds")
+                    result = self.run_blamm("scan", "-q", "-t", "1", *flags, *output,
+                                            motifs, sequences)
+                    self.assert_output_failure(result, "Non-finite PWM weight")
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(hits.read_bytes(), b"previous hits")
+                    self.assertEqual(cuts.read_bytes(), b"previous thresholds")
+
     def test_occurrence_writes_and_close_detect_file_size_limit(self):
         # Small output remains buffered until close; large output also
         # exercises failed writes in scan workers. Thresholds fit in 128 bytes.
