@@ -1,0 +1,116 @@
+name: Release packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag (for example v2.0.0)
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Dockerfile
+      - packaging/**
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64-cpu
+            os: ubuntu-24.04
+          - platform: linux-x86_64-cuda12
+            os: ubuntu-24.04
+          - platform: macos-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A manual run can package a release that predates this workflow.
+      - name: Check release tag
+        if: github.event_name != 'pull_request'
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          path: source
+          persist-credentials: false
+
+      - name: Build, test and package
+        run: packaging/package.sh "${{ matrix.platform }}" source "$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blamm-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+    concurrency: release-packages-${{ github.event.release.tag_name || inputs.tag }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blamm-*
+          merge-multiple: true
+          path: dist
+
+      - name: Check the release and build runtime images from the archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease,assets > release.json
+          jq -e '(.isDraft or .isPrerelease) | not' release.json
+          # Avoid replacing image tags on a second run for a published version.
+          for asset in dist/*.tar.gz SHA256SUMS; do
+            jq -e --arg name "${asset##*/}" 'all(.assets[]; .name != $name)' release.json
+          done
+          version=${TAG#v}
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for variant in cpu cuda12; do
+            mkdir "$variant"
+            tar -xzf "dist/blamm-$version-linux-x86_64-$variant.tar.gz" -C "$variant" --strip-components=1
+            image="$repo:$version-$variant"
+            docker build --build-arg VARIANT="$variant" --build-arg PAYLOAD=archive \
+              -f Dockerfile -t "$image" "$variant"
+            docker run --rm "$image" --version | grep -F "version $version"
+          done
+          cd dist
+          sha256sum -- *.tar.gz > SHA256SUMS
+
+      - name: Publish versioned images and release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for variant in cpu cuda12; do
+            docker push "ghcr.io/${GITHUB_REPOSITORY,,}:${TAG#v}-$variant"
+          done
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS
