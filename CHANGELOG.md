@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 — Unreleased
+## 2.0.0 — 2026-12-21
 
 BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. When upgrading from 1.x, check your output parser, matrix height settings and build dependencies.
 
