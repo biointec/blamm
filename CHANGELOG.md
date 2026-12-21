@@ -28,7 +28,7 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 
 ### Changed
 
-- CPU scans reuse score storage across motif tiles and use SSE where available to skip groups of scores below the threshold.
+- CPU scans reuse score storage across motif tiles and use SSE on x86 or NEON on AArch64 to skip groups of scores below the threshold.
 - BLAMM now limits OpenBLAS and Intel oneMKL to one thread per call so `-t` controls CPU parallelism without shell configuration.
 - Modernized the build with native CMake CUDA support, target-scoped compiler settings, and standard BLAS and CUDA dependency targets.
 - Removed the Fortran compiler requirement by detecting the BLAS library's SGEMM symbol directly.

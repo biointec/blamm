@@ -75,6 +75,23 @@ The larger collection increased the amount of score data that workers repeatedly
 
 Each matrix multiplication retains its original dimensions. We compared the sorted GFF3 output before and after the change on the six-million-base pilot. All 3,858,681 records matched byte for byte at each height. Changing the height can change the last digits of scores. The timings give little reason to change the CPU default on this machine.
 
+### Apple Silicon counts
+
+On an 18-core Apple M5 Pro, we counted both strands of chromosome 1 with all 2,633 JASPAR CORE 2026 motifs. The builds used macOS 27.2.1, Apple Clang 21, C++11 Release, Accelerate and the default CPU matrix height of 128. Each time covers one invocation, including input, threshold calculation and output.
+
+| Revision | CPU scan | Wall time |
+| --- | --- | ---: |
+| `f0647fa` | Scalar candidate checks | 56.23 s |
+| `3f8f785` | NEON candidate checks | 46.81 s |
+
+Both runs returned 134,556,472 matches with byte-identical per-motif strand counts and threshold files. NEON reduced wall time by 17% by skipping groups of 16 scores below the cutoff.
+
+To repeat the comparison, use the `chr1.fa` and `core.jaspar` files verified by [setup.sh](setup.sh). From a clean directory containing just those inputs, run each CPU binary with the same options.
+
+```bash
+blamm scan -t 18 -rc -pt 1e-4 --count -o counts.tsv --thresholds-output thresholds.tsv core.jaspar chr1.fa
+```
+
 ### Smaller CPU workloads
 
 On the first six million bases of chromosome 1, we timed three count-only runs per binary and workload, alternating the order of the two binaries. The table shows median wall time in seconds including process startup. All before-and-after count tables agreed within each configuration. The advantage was largest for the full collection at height 128. For eight motifs, both versions spent about the same time.

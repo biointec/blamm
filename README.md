@@ -43,6 +43,7 @@ Common build options:
 | `-DBLAMM_FUSED_CUDA=OFF` | Use cuBLAS only for GPU scans |
 | `-DBLAMM_FETCH_CUTLASS=OFF` | Disable downloads and use only local or cached CUTLASS headers |
 | `-DBLA_VENDOR=OpenBLAS` | Select OpenBLAS explicitly |
+| `-DBLA_VENDOR=Apple` | Select the Accelerate framework on macOS |
 | `-DBLA_VENDOR=Intel10_64lp` | Select the LP64 oneMKL interface |
 | `-DBLAMM_USE_MKL_BATCH=ON` | Use oneMKL’s batched GEMM API (requires oneMKL headers and libraries) |
 | `-DCMAKE_BUILD_TYPE=Debug` | Build with debugging information and assertions |
