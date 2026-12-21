@@ -13,7 +13,7 @@ using namespace std;
 // can take a zero-loss extension. Merge all ties before testing the limit.
 bool PvalueTable::buildExactTail(const BackgroundProbabilities& prob, size_t limit)
 {
-        using State = pair<double, long double>; // loss, probability mass
+        using State = pair<double, double>; // loss, probability mass
         vector<State> current(1, State(0.0, 1.0)), next;
         bool complete = true;
         for (const auto& row : losses) {
@@ -30,7 +30,7 @@ bool PvalueTable::buildExactTail(const BackgroundProbabilities& prob, size_t lim
                                 complete = false;
                                 break;
                         }
-                        long double mass = 0;
+                        double mass = 0;
                         const double tie = loss + 8 * numeric_limits<double>::epsilon() * (loss + 1);
                         for (size_t b = 0; b < 4; ++b) {
                                 while (head[b] <= tie) {
@@ -48,11 +48,11 @@ bool PvalueTable::buildExactTail(const BackgroundProbabilities& prob, size_t lim
         cumulative.clear();
         exactLosses.reserve(current.size());
         cumulative.reserve(current.size());
-        long double tail = 0;
+        double tail = 0;
         for (const auto& state : current) {
                 exactLosses.push_back(state.first);
                 tail += state.second;
-                cumulative.push_back(min(double(tail), 1.0));
+                cumulative.push_back(min(tail, 1.0));
         }
         if (complete)
                 cumulative.back() = 1.0;
@@ -109,7 +109,7 @@ void PvalueTable::buildBounds(const BackgroundProbabilities& prob, double range,
         if (alpha < 1) {
                 const size_t divisor = 32;
                 const auto coarse = convolve(divisor, limit);
-                long double sum = 0;
+                double sum = 0;
                 for (size_t j = 0; j < coarse.size(); ++j) {
                         sum += coarse[j];
                         if (sum > alpha) {
@@ -121,11 +121,11 @@ void PvalueTable::buildBounds(const BackgroundProbabilities& prob, double range,
         }
         const auto distribution = convolve(1, limit);
         const double lastExact = cumulative.back();
-        long double tail = 0;
+        double tail = 0;
         cumulative.reserve(cumulative.size() + distribution.size());
         for (double mass : distribution) {
                 tail += mass;
-                cumulative.push_back(max(lastExact, min(1.0, double(tail))));
+                cumulative.push_back(max(lastExact, min(1.0, tail)));
         }
         // The last bin either covers the whole distribution or has
         // already crossed alpha by construction.

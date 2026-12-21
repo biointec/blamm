@@ -1,24 +1,25 @@
 # Reproducing the JASPAR CORE 2026 benchmarks
 
-For the [three-GPU count comparison](../README.md#counting-matches-without-writing-individual-hits), see [Reproduce the GPU counts](#reproduce-the-gpu-counts). The [per-hit comparison](../README.md#end-to-end-scans-with-per-hit-output) uses BLAMM at [e62a09b](https://github.com/biointec/blamm/commit/e62a09b74c350a387bbdca10f10fb308571d1c1b). The [2018 collection results](2018.md) are archived separately. Changes in motif composition, software and output handling affect comparisons across the two experiments.
+For the [three-GPU count comparison](../README.md#counting-matches-without-writing-individual-hits), see [Reproduce the GPU counts](#reproduce-the-gpu-counts). The [per-hit comparison](../README.md#end-to-end-scans-with-per-hit-output) uses BLAMM at [e62a09b](https://github.com/biointec/blamm/commit/e62a09b74c350a387bbdca10f10fb308571d1c1b) on the Intel and NVIDIA system and `c761727` on [Apple Silicon](#apple-silicon-per-hit-output). The [2018 collection results](2018.md) are archived separately. Changes in motif composition, software and output handling affect comparisons across the two experiments.
 
 ## Workload
 
 We searched both strands with all 2,633 non-redundant [JASPAR CORE 2026](https://jaspar.elixir.no/downloads/) profiles at a nominal per-window p-value of 0.0001. This is the complete collection across taxa. Chromosome 1 is the first record of the [GATK hg38 reference](https://gatk.broadinstitute.org/hc/en-us/articles/360035890811-Resource-bundle). The whole reference includes all 3,366 records, including alternative contigs. The two inputs contain 230,481,012 and 3,043,453,468 A/C/G/T bases respectively. We retained ambiguous bases and allowed overlapping matches.
 
-For the per-hit comparison, the host was an Intel Core i7-13700F with 16 cores and 24 logical CPUs, one GeForce RTX 4060 Ti (8 GB) and an SSD, running Ubuntu 24.04 under WSL2. The benchmark ran one scanner at a time. Each table entry measures a single invocation with warm or partially warm filesystem caches. Individual times can vary with CPU clocks, memory pressure and filesystem activity.
+The per-hit comparison used two systems. The first ran Ubuntu 24.04 under WSL2 on an Intel Core i7-13700F with 16 cores and 24 logical CPUs, one GeForce RTX 4060 Ti (8 GB) and an SSD. The second ran macOS 27.2.1 on an 18-core Apple M5 Pro with 64 GiB of memory and an SSD. Each table entry measures a single invocation with warm or partially warm filesystem caches. Individual times can vary with CPU clocks, memory pressure and filesystem activity.
 
-- Wall time comes from GNU time, from process start through exit. It includes reading FASTA, generating thresholds, scanning and writing uncompressed results to local storage. Downloads, input conversion, building the software, counting output rows and the final filesystem sync are outside the timer.
-- BLAMM used oneMKL 2025.3 with a single BLAS thread per worker, CUDA 13.0 and CUTLASS 3.9.2. No saved dictionary or histograms were present. Input composition estimation is included. Each run used 24 CPU threads or the single GPU with the default host thread budget.
-- For single-process commands we report GNU time's maximum resident set size (RSS). For multiprocess commands we sample the sum of proportional set sizes (PSS) across the process tree once per second to avoid counting shared pages repeatedly. These estimates can miss short peaks. Both measures cover host memory only.
+- Wall time covers process start through exit, measured with GNU time on Linux and Python's `time.perf_counter()` on macOS. It includes reading FASTA, estimating input composition, generating thresholds, scanning and writing uncompressed results to local storage. Downloads, input conversion, building the software, counting output rows and the final filesystem sync are outside the timer.
+- The Intel and NVIDIA runs used oneMKL 2025.3 with a single BLAS thread per worker, CUDA 13.0 and CUTLASS 3.9.2. Each run used 24 CPU threads or the single GPU with the default host thread budget. The Mac used 18 CPU threads with Accelerate and NEON. Neither system used a saved dictionary or histograms.
+- For single-process commands we report peak resident set size (RSS) from GNU time on Linux and `os.wait4` on macOS. For multiprocess commands we sample the sum of proportional set sizes (PSS) across the process tree once per second to avoid counting shared pages repeatedly. These estimates can miss short peaks. Both measures cover host memory only.
 - Each tool emits one record per reported match. The records contain different fields and vary in size. The two library adapters include Python overhead and serialization. Multiple output shards are left separate. Sorting and concatenation are excluded.
 
 ## Memory and output
 
 | Scanner | Chr 1 peak MiB | hg38 peak MiB | hg38 output GB | hg38 count-only peak MiB |
 | --- | ---: | ---: | ---: | ---: |
-| CPU (128) | 287 | 301 | 135.78 | 255 |
-| CPU (48) | 252 | 262 | 135.78 | 250 |
+| M5 Pro, Accelerate (128) | 105 | 134 | 135.78 | — |
+| i7-13700F, oneMKL (128) | 287 | 301 | 135.78 | 255 |
+| i7-13700F, oneMKL (48) | 252 | 262 | 135.78 | 250 |
 | cuBLAS | 530 | 509 | 135.78 | 501 |
 | Fused FP32 | 342 | 370 | 135.78 | 361 |
 | Fused FP16 | 342 | 341 | 135.78 | 350 |
@@ -29,11 +30,11 @@ For the per-hit comparison, the host was an Intel Core i7-13700F with 16 cores a
 
 Peak host memory uses sampled PSS for FIMO, MOODS and LightMotif and RSS for BLAMM and yamtk. GB uses decimal units. Each count table is 85,584 bytes. The [measurements](results.tsv) include elapsed, user and system time, memory, output size and match counts for each run, plus the two earlier CPU runs used for the tuning comparison. In the TSV, `fused` means fused FP32, `fp16` means fused FP16 with rescoring, and a dash marks a field that does not apply.
 
-We counted output rows after each per-hit scan, excluding headers, then removed the per-hit files. For each reference the BLAMM threshold files agreed byte for byte. All hg38 BLAMM count tables agreed down to the individual motif and strand. This checks totals, leaving individual coordinates and scores unverified on the complete genome.
+We counted output rows after each per-hit scan, excluding headers, then removed the per-hit files. On the Intel and NVIDIA system, the BLAMM threshold files agreed byte for byte for each reference. All hg38 BLAMM count tables agreed down to the individual motif and strand. This checks totals, leaving individual coordinates and scores unverified on the complete genome.
 
 ### Earlier count-only results
 
-These [measurements](results.tsv) use the same revision (`e62a09b`) and desktop as the per-hit comparison. The GPU runs used one scan worker, before the introduction of the FP16 and INT8 loss filters.
+These [measurements](results.tsv) use the same revision (`e62a09b`) and desktop as the Intel and NVIDIA per-hit runs. The GPU runs used one scan worker, before the introduction of the FP16 and INT8 loss filters.
 
 | BLAMM backend | hg38 count-only time | Speedup over default CPU in count-only mode |
 | --- | ---: | ---: |
@@ -74,6 +75,43 @@ The longer motifs had little effect in a pilot on the first six million bases. W
 The larger collection increased the amount of score data that workers repeatedly wrote and read. With both strands, each worker produced 5,266 score columns. At height 128 the 24 score buffers alone occupied 61.7 MiB, twice the size of the 30 MiB shared L3 cache. BLAMM now processes one of the seven existing motif tiles at a time and reuses the buffer across offsets. The widest tile has 1,726 columns, so the buffers together occupy 20.2 MiB. On x86 with SSE, the scanner also checks 16 scores at once and skips the group if all fall below the cutoff.
 
 Each matrix multiplication retains its original dimensions. We compared the sorted GFF3 output before and after the change on the six-million-base pilot. All 3,858,681 records matched byte for byte at each height. Changing the height can change the last digits of scores. The timings give little reason to change the CPU default on this machine.
+
+### Apple Silicon per-hit output
+
+The `cpu-accelerate` rows in [results.tsv](results.tsv) use Apple Clang 21, C++11 Release, Accelerate with its default threading policy, and a CPU matrix height of 128. We collected CPU time and peak RSS with `os.wait4` and converted macOS RSS from bytes to KiB. The Mac and Intel runs used different BLAMM revisions, compilers and BLAS libraries.
+
+The M5 Pro took 695.44 s for hg38 and 46.01 s for chromosome 1. We tallied the GFF3 records by motif and strand. After matching the reference row order for motifs of equal length, the count tables matched the published SHA-256 checksums for [hg38](results.tsv) and [chromosome 1](a100-loss-filters/verification.tsv). The Mac threshold files differed from the Linux files even after reordering.
+
+To repeat the Mac runs, build from the repository root and use a clean directory containing the three inputs verified by [setup.sh](setup.sh). Set `data` to that directory. The commands write uncompressed GFF3 and a separate threshold table for each reference.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 \
+    -DBLA_VENDOR=Apple -DBLAMM_CUDA=OFF
+cmake --build build --parallel
+binary="$PWD/build/blamm"
+cd "$data"
+for ref in chr1 hg38; do
+    "$binary" scan -t 18 -rc -pt 1e-4 -o "$ref.gff3" \
+        --thresholds-output "$ref.thresholds.tsv" core.jaspar "$ref.fa"
+done
+```
+
+### Apple Silicon counts
+
+On an 18-core Apple M5 Pro, we counted both strands of chromosome 1 with all 2,633 JASPAR CORE 2026 motifs. The builds used macOS 27.2.1, Apple Clang 21, C++11 Release, Accelerate and the default CPU matrix height of 128. Each time covers one invocation, including input, threshold calculation and output.
+
+| Revision | CPU scan | Wall time |
+| --- | --- | ---: |
+| `f0647fa` | Scalar candidate checks | 56.23 s |
+| `3f8f785` | NEON candidate checks | 46.81 s |
+
+Both runs returned 134,556,472 matches with byte-identical per-motif strand counts and threshold files. NEON reduced wall time by 17% by skipping groups of 16 scores below the cutoff.
+
+To repeat the comparison, use the `chr1.fa` and `core.jaspar` files verified by [setup.sh](setup.sh). From a clean directory containing just those inputs, run each CPU binary with the same options.
+
+```bash
+blamm scan -t 18 -rc -pt 1e-4 --count -o counts.tsv --thresholds-output thresholds.tsv core.jaspar chr1.fa
+```
 
 ### Smaller CPU workloads
 

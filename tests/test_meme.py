@@ -103,13 +103,16 @@ letter-probability matrix: nsites=2.5 alength=4 w=1
     def test_decimal_background_inclusive_tail(self):
         (self.root / "decimal.meme").write_text(
             HEADER + "MOTIF best\nletter-probability matrix: w=3\n" + "0 0 0 1\n" * 3)
-        for alpha, count in (("0.001", 1), ("0.0009999999999999998", 0)):
+        # Multiplying three binary64 values of 0.1 rounds one step above
+        # the binary64 value of 0.001. The computed tail is inclusive.
+        tail = 0.1 * 0.1 * 0.1
+        for alpha, count in ((repr(tail), 1), ("0.001", 0)):
             result = self.blamm("scan", "decimal.meme", "-o", "-", "--meme-background",
                                 "--pvalues", "-pt", alpha)
             hits = result.stdout.splitlines()[1:]
             self.assertEqual(len(hits), count)
             for hit in hits:
-                self.assertEqual(float(hit.split(";pvalue=")[1]), 0.001)
+                self.assertEqual(float(hit.split(";pvalue=")[1]), tail)
 
     def test_saved_histograms_and_literal_identifiers(self):
         source = "input.txt"

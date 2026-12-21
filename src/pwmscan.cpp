@@ -22,6 +22,8 @@
 #include <cstdio>
 #if defined(__SSE__) || defined(_M_X64)
 #include <xmmintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 #ifdef HAVE_FLOAT_TO_CHARS
 #include <charconv>
@@ -456,8 +458,8 @@ void PWMScan::extractOccurrences(const Matrix& R, const MatrixTile& tile,
                 for (size_t i = 0; i < rows;) {
                         // Most groups have no candidates. Use the same inclusive
                         // comparison for SIMD rejection and the scalar tail.
-#if defined(__SSE__) || defined(_M_X64)
                         if (rows - i >= 16) {
+#if defined(__SSE__) || defined(_M_X64)
                                 const __m128 cutoff = _mm_set1_ps(threshold);
                                 __m128 mask = _mm_setzero_ps();
                                 for (size_t k = 0; k < 16; k += 4) {
@@ -468,8 +470,19 @@ void PWMScan::extractOccurrences(const Matrix& R, const MatrixTile& tile,
                                         i += 16;
                                         continue;
                                 }
-                        }
+#elif defined(__aarch64__) && defined(__ARM_NEON)
+                                const float32x4_t cutoff = vdupq_n_f32(threshold);
+                                uint32x4_t mask = vdupq_n_u32(0);
+                                for (size_t k = 0; k < 16; k += 4) {
+                                        const float32x4_t values = vld1q_f32(scores + i + k);
+                                        mask = vorrq_u32(mask, vcgeq_f32(values, cutoff));
+                                }
+                                if (!vmaxvq_u32(mask)) {
+                                        i += 16;
+                                        continue;
+                                }
 #endif
+                        }
                         const size_t end = min(i + 16, rows);
                         for (; i < end; ++i) {
                                 float score = scores[i];

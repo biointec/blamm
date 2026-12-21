@@ -43,13 +43,14 @@ Common build options:
 | `-DBLAMM_FUSED_CUDA=OFF` | Use cuBLAS only for GPU scans |
 | `-DBLAMM_FETCH_CUTLASS=OFF` | Disable downloads and use only local or cached CUTLASS headers |
 | `-DBLA_VENDOR=OpenBLAS` | Select OpenBLAS explicitly |
+| `-DBLA_VENDOR=Apple` | Select the Accelerate framework on macOS |
 | `-DBLA_VENDOR=Intel10_64lp` | Select the LP64 oneMKL interface |
 | `-DBLAMM_USE_MKL_BATCH=ON` | Use oneMKL’s batched GEMM API (requires oneMKL headers and libraries) |
 | `-DCMAKE_BUILD_TYPE=Debug` | Build with debugging information and assertions |
 
 Use a separate build directory when changing compilers or CUDA toolkits.
 
-To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite with OpenBLAS on pull requests and pushes to `master`, using GCC in Release mode (C++11) and Clang in Debug mode (C++17).
+To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite on pull requests and pushes to `master`. Linux tests use OpenBLAS with GCC in Release mode (C++11) and Clang in Debug mode (C++17). The macOS job uses Apple Silicon, Accelerate and Apple Clang in Release mode (C++11).
 
 ### Fused GPU backends
 
@@ -271,7 +272,9 @@ blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
 
 Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
 
-Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Filtering stops once the cumulative probability exceeds the cutoff. The calculation uses floating-point arithmetic and groups scores that are indistinguishable at numerical precision.
+Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Scores that are indistinguishable at numerical precision are grouped together.
+
+BLAMM uses double precision for background probabilities, cumulative probabilities and p-value cutoffs. A hit qualifies when its computed p-value is less than or equal to the cutoff. Rounding can affect a match exactly at a decimal boundary. For example, multiplying `0.1` three times gives `0.0010000000000000002`, just above `-pt 0.001`.
 
 To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct scores for lengths up to 10, 8,192 for lengths 11–16, and 2,048 for longer motifs. If more scores are needed, it reports how many distributions use a conservative bound. For these lower scores, BLAMM rounds each position's loss from the best score down on a fine grid. This can only increase the estimated tail probability, up to numerical roundoff. Some borderline hits can therefore be omitted. Adding `--pvalues` leaves the selected matches and raw scores unchanged.
 
@@ -297,14 +300,17 @@ Each `--count` scan used one GPU, three workers and six CPU threads. A100 times 
 
 ### End-to-end scans with per-hit output
 
-BLAMM wrote **135.8 GB of GFF3** to SSD in **4 min 07 s** on the RTX 4060 Ti with FP16 and **19 min 04 s** on an Intel Core i7-13700F. These per-hit GPU runs used one scan worker. CPU workflows used 24 threads or processes. All runs used Ubuntu 24.04 under WSL2.
+BLAMM scanned hg38 and wrote **135.8 GB of GFF3** to SSD in **4 min 07 s** on the RTX 4060 Ti with FP16, **11 min 35 s** on an Apple M5 Pro and **19 min 04 s** on an Intel Core i7-13700F.
+
+The M5 Pro used 18 CPU threads with Accelerate and NEON on macOS. The other runs used Ubuntu 24.04 under WSL2 with 24 CPU threads or processes for CPU scans and one scan worker for GPU scans. The [benchmark notes](benchmarks/README.md#apple-silicon-per-hit-output) detail the different builds.
 
 | Scanner | hg38 time | hg38 matches | Chromosome 1 time |
 | --- | ---: | ---: | ---: |
 | BLAMM GPU, fused FP16 | **4 min 07 s** | 1,780,568,938 | **14.6 s** |
 | BLAMM GPU, fused FP32 | 4 min 38 s | 1,780,568,938 | 23.4 s |
 | BLAMM GPU, cuBLAS | 12 min 39 s | 1,780,568,938 | 59.9 s |
-| BLAMM CPU, oneMKL | **19 min 04 s** | 1,780,568,938 | **1 min 25 s** |
+| BLAMM CPU, Apple M5 Pro (Accelerate) | **11 min 35 s** | 1,780,568,938 | **46.0 s** |
+| BLAMM CPU, Intel Core i7-13700F (oneMKL) | 19 min 04 s | 1,780,568,938 | 1 min 25 s |
 | MOODS 1.9.4.1 (Python) | 31 min 03 s | 3,428,052,500 | 2 min 44 s |
 | LightMotif 0.10.1 (Python) | 40 min 16 s | 1,952,230,182 | 3 min 12 s |
 | yamtk 2.3.2 | 48 min 52 s | 1,775,694,287 | 3 min 52 s |

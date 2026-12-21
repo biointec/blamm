@@ -7,7 +7,6 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
-#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -18,10 +17,9 @@ namespace {
 
 // Databases often publish rounded frequencies. Normalize small rounding
 // errors while rejecting counts, negative values and incomplete rows.
-template<typename T>
-bool normalize(array<T, 4>& values)
+bool normalize(array<double, 4>& values)
 {
-        const T sum = accumulate(values.begin(), values.end(), T(0));
+        const double sum = (values[0] + values[1]) + (values[2] + values[3]);
         if (!isfinite(sum) || abs(sum - 1.0) > 0.01)
                 return false;
         for (auto& value : values) {
