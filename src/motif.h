@@ -34,9 +34,8 @@
 // SCORE HISTOGRAM
 // ============================================================================
 
-// Carry decimal backgrounds and discrete tail masses at extra precision
-// until comparing the completed cumulative probability with a double.
-using BackgroundProbabilities = std::array<long double, 4>;
+// Use the same precision for background probabilities, tails and cutoffs.
+using BackgroundProbabilities = std::array<double, 4>;
 size_t char2idx(char c);
 
 class Motif;

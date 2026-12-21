@@ -149,10 +149,10 @@ void ScoreHistogram::addTheoretical(const Motif& motif, const array<float, 4>& b
         motif.computeTheoreticalSpectrum(numBins, background, spectrum);
         // Round cumulative tail counts, so fractional contributions are
         // carried into the next bin and the total is exactly length.
-        long double total = 0;
+        double total = 0;
         for (const auto& entry : spectrum)
                 total += entry.second;
-        long double tail = 0;
+        double tail = 0;
         size_t assigned = 0;
         for (auto it = spectrum.rbegin(); it != spectrum.rend(); ++it) {
                 const size_t bin = it->first <= 0 ? 0 : min<size_t>(it->first, numBins - 1);
@@ -755,9 +755,9 @@ void MotifContainer::generateWeights(const Species& species, float pseudoCount)
         } else {
                 background = species.getNuclProbabilities(pseudoCount);
                 const auto counts = species.getNuclCounts();
-                const long double total = accumulate(counts.begin(), counts.end(), 4.0L * pseudoCount);
+                const double total = accumulate(counts.begin(), counts.end(), 4.0 * pseudoCount);
                 for (size_t b = 0; b < 4; ++b)
-                        preciseBackground[b] = (counts[b] + static_cast<long double>(pseudoCount)) / total;
+                        preciseBackground[b] = (counts[b] + static_cast<double>(pseudoCount)) / total;
         }
         // compute the PWM for each motif
         for (auto& motif : motifs)

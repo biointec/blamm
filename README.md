@@ -271,7 +271,9 @@ blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
 
 Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
 
-Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Filtering stops once the cumulative probability exceeds the cutoff. The calculation uses floating-point arithmetic and groups scores that are indistinguishable at numerical precision.
+Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Scores that are indistinguishable at numerical precision are grouped together.
+
+BLAMM uses double precision for background probabilities, cumulative probabilities and p-value cutoffs. A hit qualifies when its computed p-value is less than or equal to the cutoff. Rounding can affect a match exactly at a decimal boundary. For example, multiplying `0.1` three times gives `0.0010000000000000002`, just above `-pt 0.001`.
 
 To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct scores for lengths up to 10, 8,192 for lengths 11–16, and 2,048 for longer motifs. If more scores are needed, it reports how many distributions use a conservative bound. For these lower scores, BLAMM rounds each position's loss from the best score down on a fine grid. This can only increase the estimated tail probability, up to numerical roundoff. Some borderline hits can therefore be omitted. Adding `--pvalues` leaves the selected matches and raw scores unchanged.
 
