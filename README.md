@@ -2,38 +2,244 @@
 
 [![CPU tests](https://github.com/biointec/blamm/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/biointec/blamm/actions/workflows/ci.yml)
 
-BLAMM scans DNA sequences for position weight matrix (PWM) matches on CPUs and NVIDIA GPUs. It reads JASPAR and MEME motifs. Choose GFF3 or BED6 for individual matches, or TSV for counts by motif and strand.
+BLAMM is a command-line tool that **searches DNA sequences for known motifs**. For example, you can scan a set of promoters or a whole genome for potential transcription factor binding sites.
 
-BLAMM scanned the human genome for 2,633 JASPAR CORE 2026 motifs and counted **1,780,568,938 matches in 36.1 seconds** using INT8 on a single GeForce RTX 4060 Ti.
+A motif describes which bases are preferred at each position in a short DNA pattern. BLAMM reads **motifs in JASPAR or MEME format** and **DNA sequences in FASTA format**.
 
-[Quick start](#quick-start) · [Build](#build) · [Workflow options](#running-in-a-workflow) · [Benchmarks](#cpu-and-gpu-performance) · [Upgrading to 2.0.0](CHANGELOG.md#breaking-changes)
+- **Where does each motif match?** Get the sequence name, coordinates, strand and score of each match in GFF3 or BED6.
+- **How often does each motif match?** Get a tab-separated table of counts by motif and strand, optionally grouped by sample.
 
-## Build
+BLAMM converts each motif into a position weight matrix (PWM) that assigns a score to each base at each position. It uses matrix multiplication on CPUs or NVIDIA GPUs to score many motifs at once and reports matches that meet your threshold.
 
-You need CMake 3.22 or newer, a C++11 compiler, zlib 1.2.9 or newer, and a BLAS library with 32-bit integer interfaces. [OpenBLAS](https://www.openblas.net/) and [Intel oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) are suitable choices. GPU support also requires a CUDA toolkit and a compatible NVIDIA driver.
+**Version 2.0.0** · [Release notes](CHANGELOG.md#200--2026-12-21) · [Upgrading from 1.x](CHANGELOG.md#breaking-changes)
 
-For example, on Ubuntu or Debian:
+[Quick start](#quick-start) · [Scan options](#scan-options) · [Output](#output) · [Workflows](#running-in-a-workflow) · [Build options](#build-options) · [GPU acceleration](#gpu-acceleration) · [Benchmarks](#cpu-and-gpu-performance)
+
+## Quick start
+
+### Build
+
+You need CMake 3.22 or newer, a C++11 compiler, zlib 1.2.9 or newer and a BLAS library with 32-bit integer interfaces. On macOS you can use the built-in Accelerate framework. On Ubuntu or Debian, install the dependencies with
 
 ```bash
 sudo apt install build-essential cmake libopenblas-dev zlib1g-dev
 ```
 
-Build from the repository root:
+From the repository root, build the CPU version. For NVIDIA GPUs, see [GPU acceleration](#gpu-acceleration).
 
 ```bash
-cmake -S . -B build
+cmake -S . -B build -DBLAMM_CUDA=OFF
 cmake --build build --parallel
 ```
 
-The executable is `build/blamm`. CMake defaults to Release and prints a summary of the CPU and GPU backends it enables. With a compatible CUDA toolkit, CMake automatically [sets up CUTLASS](#fused-gpu-backends) for the faster GPU filters. Scans use the CPU unless you pass `-c`.
+### Run the example
 
-To install into a chosen prefix, run
+Stay in the repository root and scan the supplied [DNA sequences](example/sequences/fileA.fa) with the two [example motifs](example/motifs.jaspar). No preprocessing is required.
+
+```bash
+./build/blamm scan -rc -pt 0.0001 example/motifs.jaspar example/sequences/fileA.fa
+```
+
+- `-rc` searches both strands. By default, BLAMM searches only the forward strand.
+- `-pt 0.0001` keeps matches with a p-value of at most 0.0001. Here the p-value estimates how often a random DNA segment of the same length would score at least as high, given the base frequencies in the input.
+
+The example produces **39 matches** in `occurrences.gff3`, including this one.
+
+```text
+BD1G00227	blamm	nucleotide_motif	522	539	11.646883	-	.	Name=MA0001.2
+```
+
+Motif `MA0001.2` matches bases **522 through 539** of sequence `BD1G00227` on the reverse strand (`-`). The PWM score is about 11.65. GFF3 counts from 1 and includes both endpoints. The order of matches can vary.
+
+BLAMM also writes the score cutoffs to `PWMthresholds.txt`. Both files go in the working directory. Repeating the command replaces them.
+
+### Scan your own sequences
+
+Replace the example paths with your motif file followed by your FASTA file. The examples below use `blamm` on your `PATH`. You can use `./build/blamm` from the repository root or [install the executable](#build-options).
+
+```bash
+blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar genome.fa.gz
+blamm scan -rc -pt 0.0001 --count motifs.jaspar genome.fa.gz
+```
+
+The first command writes individual matches to `matches.bed`. The second writes [counts by motif and strand](#count-matches-per-motif) to `counts.tsv`. Both accept plain or gzip-compressed FASTA files.
+
+## Inputs and workflow
+
+### Scan options
+
+Choose one way to decide which matches to keep. If you omit the threshold, BLAMM uses **`-rt 0.95`**.
+
+| Option | Meaning |
+| --- | --- |
+| `-rt f` | Set the cutoff at fraction `f` of the way from each motif's minimum score to its maximum. |
+| `-pt p` | Set the maximum theoretical p-value to `p`, or use a [saved empirical cutoff](#optional-preprocessing) when available. |
+| `-at score` | Use the same absolute score threshold for every motif. |
+
+For a motif with scores from −10 to 10, `-rt 0.95` keeps scores of 9 or higher. How often those scores occur by chance depends on the motif and the background. Use `-pt` to apply the same [p-value cutoff](#per-hit-p-values) to each motif.
+
+Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA.
+
+Set the CPU thread budget with `-t`, for example `-t 4`. BLAMM automatically limits OpenBLAS and Intel oneMKL to one thread per call. Other BLAS libraries keep their own threading defaults. Add `-c` to [scan on NVIDIA GPUs](#gpu-acceleration).
+
+Run `blamm scan --help` for the full option list.
+
+### Motif input
+
+`scan` and `hist` read [JASPAR count matrices](example/motifs.jaspar) (`.jaspar`) and [MEME DNA probability matrices](https://meme-suite.org/meme/doc/meme-format.html) (`.meme` or `.txt` beginning with `MEME version`).
+
+```bash
+blamm scan -rc -pt 0.0001 motifs.meme hg38.fa.gz
+```
+
+For MEME files, BLAMM uses the first identifier after `MOTIF` and scales each probability by `nsites` (default 20) before adding pseudocounts. By default, BLAMM estimates background base frequencies from the sequences being scanned. To use the frequencies in the MEME file, pass `--meme-background` to `scan`. If you also run [`hist`](#optional-preprocessing), pass it the same option. These histograms have a separate `.meme-bg.dat` suffix.
+
+### Sequence input
+
+`scan`, `dict` and `hist` accept a FASTA file (`.fa`, `.fasta`, `.fna` or `.fas`, optionally followed by `.gz`). BLAMM treats all records in the file as one group and uses the filename without its extensions as the group name. For example, `hg38.fa.gz` becomes `hg38`.
+
+For multiple files or custom group names, use a manifest such as [`sequences.mf`](example/sequences.mf). Each line contains a group name and a FASTA path. You can mix plain and compressed files.
+
+```text
+group1 sequences/fileA.fa
+group2 sequences/fileB.fa
+group1 sequences/fileC.fa
+```
+
+BLAMM resolves paths from the working directory. To try the supplied manifest, run `../build/blamm scan -rc -pt 0.0001 motifs.jaspar sequences.mf` from the `example` directory.
+
+Files in the same group share a background nucleotide composition. In this example, BLAMM combines `fileA.fa` and `fileC.fa` to estimate the background for `group1` and estimates a separate background for `group2` from `fileB.fa`. Group names must not contain whitespace.
+
+BLAMM takes each sequence identifier from the FASTA header up to the first whitespace. Use distinct identifiers so matches can be traced back to their sequences.
+
+## Output
+
+BLAMM writes [GFF3](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md) to `occurrences.gff3` by default. Choose a `.bed` filename for [BED6](https://samtools.github.io/hts-specs/BEDv1.pdf).
+
+```bash
+blamm scan -rc -pt 0.0001 --pvalues -o matches.gff3 motifs.jaspar sequences.mf
+blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar sequences.mf
+```
+
+| Format | Coordinates | First two bases | Motif identifier | Score |
+| --- | --- | --- | --- | --- |
+| GFF3 | One-based, both ends included | 1–2 | `Name` in column 9 | Raw PWM score |
+| BED6 | Zero-based, end excluded | 0–2 | Column 4 | Relative score scaled to 0–1000 |
+
+GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score between the motif's minimum and maximum for the sequence group and rounds to the nearest integer. Constant scores map to 0. BED chromosome names must contain 1–255 ASCII letters, digits or underscores. Use GFF3 for identifiers such as `NC_000001.11`.
+
+Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
+
+By default, `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score. See [workflow options](#running-in-a-workflow) to rename or omit this file.
+
+### Count matches per motif
+
+Add `--count` to write a summary to `counts.tsv` instead of individual matches. To see the counts for the [quick start](#run-the-example) in your terminal, run
+
+```bash
+./build/blamm scan -rc -pt 0.0001 --count -o - example/motifs.jaspar example/sequences/fileA.fa
+```
+
+```text
+group	motif	forward	reverse	total
+fileA	MA0002.2	10	11	21
+fileA	MA0001.2	8	10	18
+```
+
+Each group has one row per motif, including motifs with zero matches. Counts combine all sequences in the group. With `-rc`, a match on both strands at the same position counts twice. Without `-rc`, the reverse count is zero.
+
+The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
+
+### Pipes and compressed output
+
+Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr. The threshold table remains a separate file unless disabled. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
+
+```bash
+blamm scan -rc -o matches.bed.gz motifs.jaspar sequences.mf
+blamm scan -rc -f bed -o - motifs.jaspar sequences.mf | wc -l
+blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
+```
+
+### Per-hit p-values
+
+Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
+
+For theoretical `-pt`, sequences tied at a score share the same p-value. A short motif can have **no qualifying matches** even at its best possible score. For example, if all four bases are equally likely and only one six-base sequence has the highest score, its p-value is `1/4096`. At `-pt 0.0001` the threshold is `inf`. At `-pt 0.000244140625` that sequence qualifies. The endpoints `-pt 0` and `-pt 1` accept no sequences and all valid sequences, respectively.
+
+Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Scores that are indistinguishable at numerical precision are grouped together.
+
+BLAMM uses double precision for background probabilities, cumulative probabilities and p-value cutoffs. A hit qualifies when its computed p-value is less than or equal to the cutoff. Rounding can affect a match exactly at a decimal boundary. For example, multiplying `0.1` three times gives `0.0010000000000000002`, just above `-pt 0.001`.
+
+To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct scores for lengths up to 10, 8,192 for lengths 11–16, and 2,048 for longer motifs. If more scores are needed, it reports how many distributions use a conservative bound. For these lower scores, BLAMM rounds each position's loss from the best score down on a fine grid. This can only increase the estimated tail probability, up to numerical roundoff. Some borderline hits can therefore be omitted. Adding `--pvalues` leaves the selected matches and raw scores unchanged.
+
+A saved **empirical** histogram uses the original interpolated score cutoff. The reported `--pvalues` still use the theoretical background model and can exceed an empirical `-pt` cutoff.
+
+## Repeated scans
+
+### Optional preprocessing
+
+`scan` reads a saved dictionary when available. Otherwise it reads the sequences once before scanning to build a dictionary in memory. To save that pass on repeated scans, run
+
+```bash
+blamm dict hg38.fa.gz
+```
+
+The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. BLAMM checks the manifest and the identity, size and timestamps of each FASTA file before reusing a dictionary. Older dictionaries without file identities are rebuilt in memory. Run `blamm dict` again before using `--require-precomputed`.
+
+Theoretical `-pt` scans compute probabilities directly from the motif and background. You can skip `hist` for these scans. Run `hist` to plot a theoretical score distribution, or use `hist -e` to estimate a distribution from sampled sequences and **use it for filtering**.
+
+```bash
+blamm hist motifs.jaspar hg38.fa.gz
+blamm hist -e -l 20000000 motifs.jaspar sequences.mf
+```
+
+`-l` sets the number of nucleotides sampled per group (default 10 million). `-b` sets the number of histogram bins (default 250). These options affect empirical cutoffs and plots. Theoretical scan results are independent of both settings. Use `-H path/to/histograms` to write the files into an existing directory and pass the same directory to `scan`.
+
+With `0 < p < 1`, `scan -pt p` uses each compatible empirical histogram it finds. It computes a theoretical cutoff for each remaining motif and strand, including when a file is missing or incompatible. Use `--require-precomputed` to stop before writing output if a dictionary or required histogram is missing or incompatible. This mode still requires matching histogram files for interior p-value thresholds. A theoretical file validates the model, while the scan computes the cutoff in memory. Regenerate empirical histograms with `hist -e` after changing inputs.
+
+Dictionaries and histograms include a checksum of their counts. Each new histogram ends with a `BLAMM-v2` comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
+
+The `hist` command writes separate distributions for the forward strand (`hist_GROUP_MOTIF.dat`) and reverse strand (`hist-rc_GROUP_MOTIF.dat`), each with a `.gnu` plotting script. The two distributions can differ when the background is asymmetric or the sampled sequences favor one strand. A forward-only scan reads only the forward distribution. The filenames retain the full motif identifier, including suffixes such as `__12`.
+
+### Running in a workflow
+
+Give each job its own output paths when scans share a working directory. For example, this scan writes the two named files and ignores settings and histograms left by other jobs.
+
+```bash
+blamm scan -t 4 -rc -pt 1e-4 --quiet --no-config --no-histograms \
+    --thresholds-output sample.thresholds.tsv -o sample.gff3.gz motifs.jaspar sample.fa.gz
+```
+
+To stream a count table with a specific configuration and leave no output files in the working directory, run
+
+```bash
+blamm scan -t 4 -rc -pt 1e-4 --quiet --config workflow.cfg --no-histograms \
+    --no-thresholds-output --count -o - motifs.jaspar sample.fa.gz
+```
+
+| Option | Commands | Effect |
+| --- | --- | --- |
+| `-q`, `--quiet` | `scan`, `hist`, `dict` | Suppress progress and routine messages. Warnings and errors still go to stderr. |
+| `--config FILE` | `scan`, `hist` | Read only this settings file. A missing or unreadable file is an error. |
+| `--no-config` | `scan`, `hist` | Use built-in settings and skip local settings files. |
+| `--no-histograms` | `scan` | Ignore saved histograms and use theoretical cutoffs for `-pt`. Dictionary reuse is unchanged. |
+| `--thresholds-output FILE` | `scan` | Write the plain-text threshold table to this path instead of `PWMthresholds.txt`. |
+| `--no-thresholds-output` | `scan` | Skip the threshold table, leaving any existing table untouched. |
+
+Use only one configuration option and one threshold output option per command. `--no-histograms` cannot be combined with `-H` or `--require-precomputed`.
+
+## Build options
+
+CMake defaults to a Release build and prints a summary of the CPU and GPU backends it enables. Supported BLAS libraries include [OpenBLAS](https://www.openblas.net/), [Intel oneMKL](https://www.intel.com/content/www/us/en/developer/tools/oneapi/onemkl.html) and Apple Accelerate.
+
+To install the [quick start](#build) executable in `$HOME/.local/bin` and make it available in the current shell, run
 
 ```bash
 cmake --install build --prefix "$HOME/.local"
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Common build options:
+Pass build options when configuring with `cmake -S . -B build`.
 
 | Option | Purpose |
 | --- | --- |
@@ -51,6 +257,23 @@ Common build options:
 Use a separate build directory when changing compilers or CUDA toolkits.
 
 To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite on pull requests and pushes to `master`. Linux tests use OpenBLAS with GCC in Release mode (C++11) and Clang in Debug mode (C++17). The macOS job uses Apple Silicon, Accelerate and Apple Clang in Release mode (C++11).
+
+## GPU acceleration
+
+GPU support requires a CUDA toolkit and a compatible NVIDIA driver. CMake detects CUDA automatically in a fresh build directory. To require GPU support and keep the CPU build from the quick start, run
+
+```bash
+cmake -S . -B build-gpu -DBLAMM_CUDA=ON
+cmake --build build-gpu --parallel
+./build-gpu/blamm scan -c -rc -pt 0.0001 --count example/motifs.jaspar example/sequences/fileA.fa
+```
+
+Scans use the CPU by default, even in a CUDA build. With `-c`, BLAMM uses all visible GPUs. The following command runs the [quick start](#run-the-example) on GPU 0 with the [FP16 backend](#gpu-defaults).
+
+```bash
+CUDA_VISIBLE_DEVICES=0 BLAMM_CUDA_BACKEND=fp16 \
+    ./build-gpu/blamm scan -c -rc -pt 0.0001 example/motifs.jaspar example/sequences/fileA.fa
+```
 
 ### Fused GPU backends
 
@@ -82,167 +305,7 @@ Set `BLAMM_CUDA_WORKERS` to a positive integer to override this choice. The work
 
 CUDA builds include code for several GPU generations and PTX for forward compatibility. You can choose targets explicitly with CMake's standard option, for example `-DCMAKE_CUDA_ARCHITECTURES="75;80;86;89;90"`. Older GPUs such as the GTX 1080 Ti need a compatible toolkit such as CUDA 12. CUDA 13 requires Turing or newer GPUs.
 
-## Quick start
-
-Scan both strands of a plain or gzip-compressed FASTA file. The first example writes individual matches on the CPU. The second counts matches on the GPU using [automatic settings](#gpu-defaults).
-
-```bash
-blamm scan -rc -pt 1e-4 motifs.jaspar hg38.fa.gz
-blamm scan -c -rc -pt 1e-4 --count motifs.jaspar hg38.fa
-```
-
-To try the supplied example from the repository root, run
-
-```bash
-cd example
-../build/blamm scan -rc -pt 0.0001 motifs.jaspar sequences/fileA.fa
-```
-
-Matches are written to `occurrences.gff3` by default. Use `-o matches.bed` for BED6 or add `-c` to scan on GPUs. The `-rc` option searches both strands. Without it, BLAMM searches only the forward strand.
-
-Set the CPU thread budget with `-t`, for example `-t 4`. BLAMM automatically limits OpenBLAS and Intel oneMKL to one thread per call. Other BLAS libraries keep their own threading defaults.
-
-## Inputs and workflow
-
-### Motif input
-
-`scan` and `hist` read [JASPAR count matrices](example/motifs.jaspar) (`.jaspar`) and [MEME DNA probability matrices](https://meme-suite.org/meme/doc/meme-format.html) (`.meme` or `.txt` beginning with `MEME version`).
-
-```bash
-blamm scan -rc -pt 0.0001 motifs.meme hg38.fa.gz
-```
-
-BLAMM uses the first identifier after `MOTIF` and scales each probability by `nsites` (default 20) before adding pseudocounts. The default background comes from the sequences being scanned. To use the frequencies in the MEME file, pass `--meme-background` to both `hist` and `scan`. These histograms have a separate `.meme-bg.dat` suffix.
-
-### Sequence input
-
-`scan`, `dict` and `hist` accept a FASTA file (`.fa`, `.fasta`, `.fna` or `.fas`, optionally followed by `.gz`). BLAMM treats all records in the file as one group and uses the filename without its extensions as the group name. For example, `hg38.fa.gz` becomes `hg38`.
-
-For multiple files or custom group names, use a manifest such as `sequences.mf`. Each line contains a group name and a FASTA path. You can mix plain and compressed files.
-
-```text
-group1 sequences/fileA.fa
-group2 sequences/fileB.fa
-group1 sequences/fileC.fa
-```
-
-Paths are relative to the working directory. Files in the same group share a background nucleotide composition. Use one group for a common background model, or separate groups for different backgrounds. Group names must not contain whitespace.
-
-BLAMM takes each sequence identifier from the FASTA header up to the first whitespace. Use distinct identifiers so matches can be traced back to their sequences.
-
-### Optional preprocessing
-
-`scan` reads a saved dictionary when available. Otherwise it reads the sequences once before scanning to build a dictionary in memory. To save that pass on repeated scans, run
-
-```bash
-blamm dict hg38.fa.gz
-```
-
-The dictionary `hg38.fa.gz.dict` stores sequence names and nucleotide counts. BLAMM checks the manifest and the identity, size and timestamps of each FASTA file before reusing a dictionary. Older dictionaries without file identities are rebuilt in memory. Run `blamm dict` again before using `--require-precomputed`.
-
-Theoretical `-pt` scans compute probabilities directly from the motif and background. You can skip `hist` for these scans. Run `hist` to plot a theoretical score distribution, or use `hist -e` to estimate a distribution from sampled sequences and **use it for filtering**.
-
-```bash
-blamm hist motifs.jaspar hg38.fa.gz
-blamm hist -e -l 20000000 motifs.jaspar sequences.mf
-```
-
-`-l` sets the number of nucleotides sampled per group (default 10 million). `-b` sets the number of histogram bins (default 250). These options affect empirical cutoffs and plots. Theoretical scan results are independent of both settings. Use `-H path/to/histograms` to write the files into an existing directory and pass the same directory to `scan`.
-
-With `0 < p < 1`, `scan -pt p` uses each compatible empirical histogram it finds. It computes a theoretical cutoff for each remaining motif and strand, including when a file is missing or incompatible. Use `--require-precomputed` to stop before writing output if a dictionary or required histogram is missing or incompatible. This mode still requires matching histogram files for interior p-value thresholds. A theoretical file validates the model, while the scan computes the cutoff in memory. Regenerate empirical histograms with `hist -e` after changing inputs.
-
-Dictionaries and histograms include a checksum of their counts. Each new histogram ends with a `BLAMM-v2` comment identifying its scoring model, including strand, background, PWM weights and pseudocount. Empirical histograms also record the source file identities, sizes and timestamps.
-
-The `hist` command writes separate distributions for the forward strand (`hist_GROUP_MOTIF.dat`) and reverse strand (`hist-rc_GROUP_MOTIF.dat`), each with a `.gnu` plotting script. The two distributions can differ when the background is asymmetric or the sampled sequences favor one strand. A forward-only scan reads only the forward distribution. The filenames retain the full motif identifier, including suffixes such as `__12`.
-
-### Scan options
-
-```bash
-blamm scan -rc -pt 0.00001 -o matches.gff3 motifs.jaspar sequences.mf
-```
-
-Choose one threshold option:
-
-| Option | Meaning |
-| --- | --- |
-| `-pt p` | Accept theoretical p-values up to `p`, or use a saved empirical cutoff |
-| `-rt f` | Place the threshold at fraction `f` between each motif's minimum and maximum score |
-| `-at score` | Use the same absolute score threshold for every motif |
-
-Score thresholds are inclusive. BLAMM checks scores close to zero or the cutoff in double precision on the host to resolve floating-point ties consistently across CPU and CUDA.
-
-For theoretical `-pt`, all words tied at a score share the same p-value. For example, a unique best word of length six under a uniform background has probability `1/4096`. At `-pt 0.0001` that motif has no matches and its threshold is `inf`. At `-pt 0.000244140625` the best word qualifies. The endpoints `-pt 0` and `-pt 1` accept no words and all valid words, respectively.
-
-With `-c`, BLAMM uses all visible GPUs. To select a single GPU and a specific [backend](#gpu-defaults), set both environment variables for the scan.
-
-```bash
-CUDA_VISIBLE_DEVICES=0 BLAMM_CUDA_BACKEND=fp16 \
-    blamm scan -c -rc -pt 1e-4 motifs.jaspar sequences.mf
-```
-
-Each command accepts `--help` for the full option list.
-
-### Running in a workflow
-
-Give each job its own output paths when scans share a working directory. For example, this scan writes the two named files and ignores settings and histograms left by other jobs.
-
-```bash
-blamm scan -t 4 -rc -pt 1e-4 --quiet --no-config --no-histograms \
-    --thresholds-output sample.thresholds.tsv -o sample.gff3.gz motifs.jaspar sample.fa.gz
-```
-
-To stream a count table with a specific configuration and leave no output files in the working directory, run
-
-```bash
-blamm scan -t 4 -rc -pt 1e-4 --quiet --config workflow.cfg --no-histograms \
-    --no-thresholds-output --count -o - motifs.jaspar sample.fa.gz
-```
-
-| Option | Commands | Effect |
-| --- | --- | --- |
-| `-q`, `--quiet` | `scan`, `hist`, `dict` | Suppress progress and routine messages. Warnings and errors still go to stderr. |
-| `--config FILE` | `scan`, `hist` | Read only this settings file. A missing or unreadable file is an error. |
-| `--no-config` | `scan`, `hist` | Use built-in settings and skip local settings files. |
-| `--no-histograms` | `scan` | Ignore saved histograms and use theoretical cutoffs for `-pt`. Dictionary reuse is unchanged. |
-| `--thresholds-output FILE` | `scan` | Write the plain-text threshold table to this path instead of `PWMthresholds.txt`. |
-| `--no-thresholds-output` | `scan` | Skip the threshold table, leaving any existing table untouched. |
-
-Use only one configuration option and one threshold output option per command. `--no-histograms` cannot be combined with `-H` or `--require-precomputed`.
-
-## Output
-
-BLAMM writes [GFF3](https://github.com/The-Sequence-Ontology/Specifications/blob/master/gff3.md) to `occurrences.gff3` by default. Choose a `.bed` filename for [BED6](https://samtools.github.io/hts-specs/BEDv1.pdf).
-
-```bash
-blamm scan -rc -pt 0.0001 --pvalues -o matches.gff3 motifs.jaspar sequences.mf
-blamm scan -rc -pt 0.0001 -o matches.bed motifs.jaspar sequences.mf
-```
-
-| Format | Coordinates | First two bases | Motif identifier | Score |
-| --- | --- | --- | --- | --- |
-| GFF3 | One-based, both ends included | 1–2 | `Name` in column 9 | Raw PWM score |
-| BED6 | Zero-based, end excluded | 0–2 | Column 4 | Relative score scaled to 0–1000 |
-
-GFF3 records each match as a `nucleotide_motif` feature. BED6 scales the score between the motif's minimum and maximum for the sequence group and rounds to the nearest integer. Constant scores map to 0. BED chromosome names must contain 1–255 ASCII letters, digits or underscores. Use GFF3 for identifiers such as `NC_000001.11`.
-
-Use `-f bed` or `-f gff3` to override the filename. Without `-o`, `-f bed` writes `occurrences.bed`. Both formats measure coordinates from the beginning of the input sequence on either strand. Match order can vary between runs.
-
-By default, `PWMthresholds.txt` records the group, motif, minimum score, chosen threshold and maximum score. See [workflow options](#running-in-a-workflow) to rename or omit this file.
-
-### Count matches per motif
-
-Use `--count` to skip writing individual matches. For example, to count both strands on a GPU or send CPU counts to stdout, run
-
-```bash
-blamm scan -c -rc -pt 1e-4 --count motifs.jaspar hg38.fa
-blamm scan -rc -pt 1e-4 --count -o - motifs.jaspar sequences.mf
-```
-
-The default output is `counts.tsv`, with columns `group`, `motif`, `forward`, `reverse` and `total`. Each group has one row per motif, including motifs with zero matches. Counts combine all sequences in the group. With `-rc`, a match on both strands at the same position counts twice. Without `-rc`, the reverse count is zero.
-
-The scan uses the same thresholds and tie checks as GFF3 output and writes `PWMthresholds.txt` by default. Use `-o` to choose a destination and `-z` or a `.gz` suffix for compression. The table is always tab-separated. Omit `--pvalues` and `--format` in count mode.
-
-#### GPU loss filters
+### GPU loss filters
 
 For theoretical counts, GPU scans skip coordinate lookup and score reconstruction. Set `BLAMM_CUDA_FAST_COUNT=0` to disable this shortcut. Empirical thresholds, absolute and relative score cutoffs, and per-hit output keep their usual scoring path.
 
@@ -257,28 +320,6 @@ Both loss filters require the following conditions.
 - Motifs up to 128 bases and `MATRIX_S_H_GPU` divisible by 128. The default height is 3072.
 
 If any condition fails for a count scan, `auto` uses FP32, `fp16` uses its general score filter on supported devices and an explicit `int8` request fails.
-
-### Pipes and compressed output
-
-Use `-o -` to write matches to stdout. Progress and diagnostics go to stderr. The threshold table remains a separate file unless disabled. A `.gz` suffix enables gzip compression automatically. Use `-z` or `--gzip` to compress stdout or the default output file.
-
-```bash
-blamm scan -rc -o matches.bed.gz motifs.jaspar sequences.mf
-blamm scan -rc -f bed -o - motifs.jaspar sequences.mf | wc -l
-blamm scan -rc --pvalues -z -o - motifs.jaspar sequences.mf > matches.gff3.gz
-```
-
-### Per-hit p-values
-
-Add `--pvalues` to include a p-value in GFF3 column 9, for example `Name=MA0001.2;pvalue=5.70320076e-05`. It estimates the probability that a random sequence of the same length would score at least as high for that motif and strand. The model assumes independent bases with the selected background frequencies.
-
-Theoretical `-pt` and `--pvalues` share one probability calculation per motif, strand and background. Dynamic programming sums the probability of each distinct score, starting at the maximum. Scores that are indistinguishable at numerical precision are grouped together.
-
-BLAMM uses double precision for background probabilities, cumulative probabilities and p-value cutoffs. A hit qualifies when its computed p-value is less than or equal to the cutoff. Rounding can affect a match exactly at a decimal boundary. For example, multiplying `0.1` three times gives `0.0010000000000000002`, just above `-pt 0.001`.
-
-To bound preprocessing time and memory, BLAMM tracks up to 65,536 distinct scores for lengths up to 10, 8,192 for lengths 11–16, and 2,048 for longer motifs. If more scores are needed, it reports how many distributions use a conservative bound. For these lower scores, BLAMM rounds each position's loss from the best score down on a fine grid. This can only increase the estimated tail probability, up to numerical roundoff. Some borderline hits can therefore be omitted. Adding `--pvalues` leaves the selected matches and raw scores unchanged.
-
-A saved **empirical** histogram uses the original interpolated score cutoff. The reported `--pvalues` still use the theoretical background model and can exceed an empirical `-pt` cutoff.
 
 ## CPU and GPU performance
 
