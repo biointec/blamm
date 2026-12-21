@@ -1244,17 +1244,17 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
         checkOutputNames();
         checkOutputPaths(motifFilename, argv[argc-1]);
 
-        // Validate every group before touching either output or writing a pipe header.
+        // Every threshold mode needs finite PWM weights in every group.
+        // Validate them before truncating files or writing a pipe header.
         vector<vector<Cutoff>> cutoffs;
-        if (pvalueSpecified && !allScores && pvalue > 0) {
-                for (const auto& species : speciesContainer) {
-                        if (noHistograms) {
-                                cutoffs.emplace_back(motifContainer.size(), Cutoff{false, 0});
-                                continue;
-                        }
-                        motifContainer.generateWeights(species, settings.pseudocount);
+        for (const auto& species : speciesContainer) {
+                motifContainer.generateWeights(species, settings.pseudocount);
+                if (!pvalueSpecified || allScores || pvalue == 0)
+                        continue;
+                if (noHistograms)
+                        cutoffs.emplace_back(motifContainer.size(), Cutoff{false, 0});
+                else
                         cutoffs.push_back(histogramCutoffs(species, requirePrecomputed));
-                }
         }
 
         if (cudaMode) {

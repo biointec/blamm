@@ -38,6 +38,7 @@ BLAMM 2.0.0 adds faster GPU counts, direct FASTA input and workflow options. Whe
 
 ### Fixed
 
+- Scans now validate PWM weights for every sequence group before opening output files or streaming results. Invalid weights leave existing results and thresholds untouched.
 - Corrected probability accumulation in theoretical score histograms and preserved more precision when saving them.
 - Corrected matching at threshold boundaries, including maximum-score matching and constant-score motifs.
 - Fixed scanning of lowercase DNA and FASTA files with Windows line endings.
