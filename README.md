@@ -300,14 +300,17 @@ Each `--count` scan used one GPU, three workers and six CPU threads. A100 times 
 
 ### End-to-end scans with per-hit output
 
-BLAMM wrote **135.8 GB of GFF3** to SSD in **4 min 07 s** on the RTX 4060 Ti with FP16 and **19 min 04 s** on an Intel Core i7-13700F. These per-hit GPU runs used one scan worker. CPU workflows used 24 threads or processes. All runs used Ubuntu 24.04 under WSL2.
+BLAMM scanned hg38 and wrote **135.8 GB of GFF3** to SSD in **4 min 07 s** on the RTX 4060 Ti with FP16, **11 min 35 s** on an Apple M5 Pro and **19 min 04 s** on an Intel Core i7-13700F.
+
+The M5 Pro used 18 CPU threads with Accelerate and NEON on macOS. The other runs used Ubuntu 24.04 under WSL2 with 24 CPU threads or processes for CPU scans and one scan worker for GPU scans. The [benchmark notes](benchmarks/README.md#apple-silicon-per-hit-output) detail the different builds.
 
 | Scanner | hg38 time | hg38 matches | Chromosome 1 time |
 | --- | ---: | ---: | ---: |
 | BLAMM GPU, fused FP16 | **4 min 07 s** | 1,780,568,938 | **14.6 s** |
 | BLAMM GPU, fused FP32 | 4 min 38 s | 1,780,568,938 | 23.4 s |
 | BLAMM GPU, cuBLAS | 12 min 39 s | 1,780,568,938 | 59.9 s |
-| BLAMM CPU, oneMKL | **19 min 04 s** | 1,780,568,938 | **1 min 25 s** |
+| BLAMM CPU, Apple M5 Pro (Accelerate) | **11 min 35 s** | 1,780,568,938 | **46.0 s** |
+| BLAMM CPU, Intel Core i7-13700F (oneMKL) | 19 min 04 s | 1,780,568,938 | 1 min 25 s |
 | MOODS 1.9.4.1 (Python) | 31 min 03 s | 3,428,052,500 | 2 min 44 s |
 | LightMotif 0.10.1 (Python) | 40 min 16 s | 1,952,230,182 | 3 min 12 s |
 | yamtk 2.3.2 | 48 min 52 s | 1,775,694,287 | 3 min 52 s |
