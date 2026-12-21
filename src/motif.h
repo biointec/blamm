@@ -178,7 +178,8 @@ private:
         std::vector<std::array<double, 4>> precisePWM;
         std::vector<std::array<bool, 4>> maximumBases;
         float scoreError = 0;
-        float threshold;                                // occurrence threshold cutoff
+        float threshold = 0;                            // reported score threshold
+        double inclusiveCutoff = 0;                     // lower bound for accepting a score
         bool revComp;                                   // is this a rev-compl motif
 
 public:
@@ -189,14 +190,13 @@ public:
         /**
          * Default constructor
          */
-        Motif() : threshold(0.0f), revComp(false) {}
+        Motif() : revComp(false) {}
 
         /**
          * Default constructor
          * @param name Name of the motif
          */
-        Motif(const std::string& name) : name(name),
-                threshold(0.0f), revComp(false) {}
+        Motif(const std::string& name) : name(name), revComp(false) {}
 
         /**
          * Get the name of the motif
@@ -335,7 +335,7 @@ public:
         void prepareScoreCheck(const BackgroundProbabilities& background, double pseudocount);
         const std::vector<std::array<double, 4>>& getPrecisePWM() const { return precisePWM; }
         float getScoreError() const { return scoreError; }
-        float checkedScore(const char* window) const;
+        double checkedScore(const char* window) const;
 
         /**
          * Test whether every base attains its position's maximum PWM weight.
@@ -351,7 +351,10 @@ public:
          */
         void setThreshold(float threshold_) {
                 threshold = threshold_;
+                inclusiveCutoff = threshold_;
         }
+        void setRelativeThreshold(double fraction);
+        double getInclusiveCutoff() const { return inclusiveCutoff; }
 
         /**
          * Operator< overloading based on size

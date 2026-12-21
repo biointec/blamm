@@ -157,6 +157,21 @@ class ThresholdBoundariesTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.assertEqual(self.scan(mode, "-rt", "1").keys(), expected)
 
+    def test_inclusive_relative_midpoint(self):
+        # With a uniform background, C is exactly halfway between A and T
+        # in log odds: (1 + 0.25)**2 == (6 + 0.25) * (0 + 0.25).
+        self.sequences("ACGT")
+        self.motifs({"mid": [[6, 1, 4, 0]]})
+        for mode in MODES:
+            for fraction, forward in [("0.499999999", (0, 1, 2)),
+                                      ("0.5", (0, 1, 2)),
+                                      ("0.500000001", (0, 2))]:
+                with self.subTest(mode=mode, fraction=fraction):
+                    expected = {("mid", i, i + 1, "+") for i in forward}
+                    expected.update(("mid", 3 - i, 4 - i, "-") for i in forward)
+                    hits = self.scan(mode, "-rt", fraction)
+                    self.assertEqual(hits.keys(), expected)
+
     def test_inclusive_pvalue_ties_across_backends(self):
         self.sequences("AACCNNGGTT")
         self.motifs({"tie": [[100, 100, 0, 0]] * 2})

@@ -306,11 +306,16 @@ void PWMScan::appendOccurrence(ScanResults& results, size_t motifID,
         const PvalueTable* table = pvalueTables.empty() ? nullptr : &pvalueTables[motifID];
         const bool theoretical = table && table->filters();
         if (!maxScoreOnly) {
-                const float cutoff = motif.getThreshold();
+                const double cutoff = motif.getInclusiveCutoff();
+                double candidate = score;
                 if (abs(score) <= motif.getScoreError() ||
-                    (!allScores && abs(score - cutoff) <= motif.getScoreError()))
-                        score = motif.checkedScore(window);
-                if (!theoretical && !allScores && !(score >= cutoff))
+                    (!allScores && abs(candidate - cutoff) <= motif.getScoreError())) {
+                        const double checked = motif.checkedScore(window);
+                        score = static_cast<float>(checked);
+                        // Absolute and empirical cutoffs remain in FP32 score units.
+                        candidate = relThSpecified ? checked : score;
+                }
+                if (!theoretical && !allScores && !(candidate >= cutoff))
                         return;
         }
         // Matrix thresholds are FP32 candidate filters. Decide inclusivity
@@ -434,7 +439,7 @@ float PWMScan::getMatrixThreshold(const Motif& motif) const
         if (allScores)
                 return -numeric_limits<float>::infinity();
         // Include possible ties in both CPU and CUDA candidate lists.
-        const float cutoff = motif.getThreshold();
+        const double cutoff = motif.getInclusiveCutoff();
         if (!isfinite(cutoff))
                 return cutoff;
         return nextafterf(cutoff - motif.getScoreError(), -numeric_limits<float>::infinity());
@@ -1146,7 +1151,10 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         i++;
                 } else if (((arg == "-rt") || (arg == "--relthreshold")) && (i+1 < argc-2)) {
                         relThSpecified = true;
-                        if (!parseFloat(argv[i+1], relThreshold, 1.0) || relThreshold < 0.0)
+                        // Keep the existing FP32 input range while retaining the
+                        // full fraction for interpolation and boundary checks.
+                        if (!parseFloat(argv[i+1], relThreshold, 1.0) || relThreshold < 0.0 ||
+                            (relThreshold != 0 && static_cast<float>(relThreshold) == 0))
                                 throw runtime_error("The relative threshold should be in range [0..1].");
                         i++;
                 } else if (((arg == "-pt") || (arg == "--pthreshold")) && (i+1 < argc-2)) {
@@ -1384,12 +1392,12 @@ PWMScan::PWMScan(int argc, char ** argv) : simpleMode(false), cudaMode(false),
                         }
                 } else if (relThSpecified) {
                         for (auto& motif : motifContainer) {
-                                float maxScore = motif.getMaxScore();
-                                float minScore = motif.getMinScore();
-                                float threshold = maxScoreOnly ? maxScore :
-                                        (allScores ? minScore :
-                                         relThreshold * (maxScore - minScore) + minScore);
-                                motif.setThreshold(threshold);
+                                if (maxScoreOnly)
+                                        motif.setThreshold(motif.getMaxScore());
+                                else if (allScores)
+                                        motif.setThreshold(motif.getMinScore());
+                                else
+                                        motif.setRelativeThreshold(relThreshold);
                         }
                 } else if (pvalueSpecified) {
                         size_t i = 0;
