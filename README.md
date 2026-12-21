@@ -49,7 +49,7 @@ Common build options:
 
 Use a separate build directory when changing compilers or CUDA toolkits.
 
-To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite with OpenBLAS on pull requests and pushes to `master`, using GCC in Release mode (C++11) and Clang in Debug mode (C++17).
+To run the CPU tests, install Python 3.8 or newer before configuring the build, then run `ctest --test-dir build --output-on-failure --no-tests=error`. [GitHub Actions](.github/workflows/ci.yml) runs the CPU suite on pull requests and pushes to `master`. Linux tests use OpenBLAS with GCC in Release mode (C++11) and Clang in Debug mode (C++17). The macOS job uses Apple Silicon, Accelerate and Apple Clang in Release mode (C++11).
 
 ### Fused GPU backends
 
