@@ -17,6 +17,8 @@ BLAMM converts each motif into a position weight matrix (PWM) that assigns a sco
 
 ## Quick start
 
+Check [GitHub Releases](https://github.com/biointec/blamm/releases/latest) for prebuilt binaries. The [installation guide](packaging/README.md) covers Linux CPU and CUDA builds, Apple Silicon, Docker and Bioconda. If you already have `blamm` on your `PATH`, skip to [scanning your own sequences](#scan-your-own-sequences).
+
 ### Build
 
 You need CMake 3.22 or newer, a C++11 compiler, zlib 1.2.9 or newer and a BLAS library with 32-bit integer interfaces. On macOS you can use the built-in Accelerate framework. On Ubuntu or Debian, install the dependencies with
