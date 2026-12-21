@@ -4,6 +4,8 @@
 
 BLAMM is a command-line tool that **searches DNA sequences for known motifs**. For example, you can scan a set of promoters or a whole genome for potential transcription factor binding sites.
 
+On a single RTX 4060 Ti, BLAMM counted matches for 2,633 motifs across the human genome in [**36.1 seconds**](#counting-matches-without-writing-individual-hits) and ran [**over 350× as fast as FIMO**](#end-to-end-scans-with-per-hit-output) when reporting individual matches on chromosome 1.
+
 A motif describes which bases are preferred at each position in a short DNA pattern. BLAMM reads **motifs in JASPAR or MEME format** and **DNA sequences in FASTA format**.
 
 - **Where does each motif match?** Get the sequence name, coordinates, strand and score of each match in GFF3 or BED6.
